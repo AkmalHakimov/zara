@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "zara"
+version = "0.1.0"
+description = "Zara - Personal AI memory agent"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+zara = "zara.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["zara*"]

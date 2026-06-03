@@ -1,0 +1,36 @@
+{
+  "name": "Saved Messages",
+  "type": "saved_messages",
+  "messages": [
+    {
+      "id": 1,
+      "type": "message",
+      "date": "2024-01-15T10:30:00",
+      "text": "well i wanna create this bot for myself, naming it zara and give all access and create this kind of graph"
+    },
+    {
+      "id": 2,
+      "type": "message",
+      "date": "2024-01-15T11:00:00",
+      "text": "the thing is i want zara to remember everything about me, like my projects, goals, people i know"
+    },
+    {
+      "id": 3,
+      "type": "message",
+      "date": "2024-01-15T11:30:00",
+      "text": "meeting with aziz tomorrow at 3pm to discuss the startup idea"
+    },
+    {
+      "id": 4,
+      "type": "message",
+      "date": "2024-01-15T12:00:00",
+      "text": "ok"
+    },
+    {
+      "id": 5,
+      "type": "message",
+      "date": "2024-01-15T14:00:00",
+      "text": "decided to use chromadb for vector storage because its simpler than qdrant for mvp"
+    }
+  ]
+}
