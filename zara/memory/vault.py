@@ -41,8 +41,14 @@ def _ensure_dirs() -> None:
 
 
 def init_vault() -> None:
-    """Ensure vault structure exists."""
+    """Ensure vault structure exists and profile is seeded."""
     _ensure_dirs()
+    # Auto-seed profile files if missing or stubs (silent, no LLM calls)
+    try:
+        from zara.core.seed import seed_profile
+        seed_profile(force=False)
+    except Exception:
+        pass
 
 
 # ── Reading ────────────────────────────────────────────────────────────────

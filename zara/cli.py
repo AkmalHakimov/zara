@@ -102,6 +102,19 @@ def extract(file):
 
 # ── zara update-profile ───────────────────────────────────────────────────
 
+@cli.command("seed-profile")
+@click.option("--force", is_flag=True, help="Overwrite existing profile files.")
+def seed_profile(force):
+    """Seed default profile files (about-me, preferences, projects, writing-style)."""
+    from zara.core.seed import seed_profile as _seed
+    written = _seed(force=force)
+    if written:
+        for name in written:
+            console.print(f"[green]✓[/green] Seeded [bold]{name}[/bold]")
+    else:
+        console.print("[yellow]All profile files already exist. Use --force to overwrite.[/yellow]")
+
+
 @cli.command("update-profile")
 @click.argument("section", default="all")
 def update_profile(section):

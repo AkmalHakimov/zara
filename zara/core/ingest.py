@@ -57,10 +57,12 @@ def ingest_text(
     source: str = "chat",
     owner: Optional[str] = None,
     save_raw: bool = True,
+    memory_status: str = "approved",
 ) -> dict:
     """
     Ingest a raw text string (e.g. a chat message).
     Called by the pipeline for live chat inputs.
+    Pass memory_status="pending" to hold memories for review.
     """
     init_vault()
     from zara.core.classify import classify
@@ -71,12 +73,19 @@ def ingest_text(
 
     result = classify(text, source=source, owner=owner)
     saved_paths = []
+    candidates = []
 
     if not result.is_noise and result.should_extract_memory:
         for mem in result.memories:
-            note_path = memory_to_note(mem)
+            note_path = memory_to_note(mem, status=memory_status)
             if note_path:
                 saved_paths.append(str(note_path))
+            candidates.append({
+                "type": mem.type.value,
+                "text": mem.text[:120],
+                "confidence": mem.confidence,
+                "links": mem.links,
+            })
 
     return {
         "is_noise": result.is_noise,
@@ -85,4 +94,5 @@ def ingest_text(
         "notes_saved": len(saved_paths),
         "trusted_profile_update": result.trusted_profile_update,
         "style_evidence": result.style_evidence,
+        "memory_candidates": candidates,
     }

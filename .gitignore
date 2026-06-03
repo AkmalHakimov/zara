@@ -1,0 +1,20 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# local zara data
+zara-vault/.chroma/
+zara-vault/.index.db
+zara-vault/raw/
+zara-vault/audit/
+zara-vault/memories/
+zara-vault/profile/
+zara-vault/style/evidence-log.md
+
+# frontend
+web/node_modules/
+web/dist/
+
+# mac
+.DS_Store

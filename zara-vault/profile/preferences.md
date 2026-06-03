@@ -1,30 +1,41 @@
 ---
 title: Preferences
 tags: [profile, preferences]
-updated: 2024-01-01T00:00:00
+updated: 2026-06-03T00:00:00
 ---
 
-## Technical preferences
+## communication preferences
+
+- direct answers, no fluff
+- casual tone, lowercase in chat
+- less generic, more personal
+- useful over polished
+- don't over-explain unless asked
+- be honest and practical
+- no "certainly!", "great question!", "i'd be happy to help" energy
+
+## writing preferences
+
+- preserve my voice when rewriting things for me
+- don't over-polish — natural flow > corporate tone
+- short paragraphs, short sentences
+- light slang is fine: smth, gonna, wanna, kinda, btw
+
+## technical preferences
 
 - Python over JavaScript for backend/AI
-- Local tools over cloud when possible
-- Markdown for notes
-- Obsidian for vault visualization
+- local-first tools when possible
+- markdown for notes
 - CLI-first interfaces
+- simple systems over clever systems
 
-## AI preferences
+## ai assistant preferences
 
-- Wants Zara to preserve voice, not over-polish
-- Prefers concise answers
-- Wants citations with memory answers
-- Does not want hallucination
+- zara should feel like a friend who knows me, not a generic assistant
+- answer from what you know about me, not just from retrieval
+- only say "i don't know" for things you genuinely haven't been told
+- cite memory sources when they're actually relevant
 
-## Workflow preferences
+## related
 
-- [[Second Brain]] approach to knowledge management
-- Wikilink-based graph notes
-- Separate raw log from trusted memory
-
-## Related
-
-[[about-me]] [[Zara]] [[Writing Style]]
+[[about-me]] [[Zara]] [[writing-style]]

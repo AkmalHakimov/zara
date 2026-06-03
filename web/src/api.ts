@@ -1,0 +1,157 @@
+/** Typed API client for Zara backend */
+
+const BASE = '/api'
+
+async function request<T>(path: string, opts?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json', ...opts?.headers },
+    ...opts,
+  })
+  if (!res.ok) {
+    const err = await res.text()
+    throw new Error(`API ${res.status}: ${err}`)
+  }
+  return res.json()
+}
+
+// ── Types ───────────────────────────────────────────────────────────────────
+
+export interface Source {
+  title: string
+  path: string
+  score: number
+  source: string
+}
+
+export interface MemoryCandidate {
+  type: string
+  text: string
+  confidence: number
+  links: string[]
+}
+
+export interface ChatResponse {
+  answer: string
+  sources: Source[]
+  memory_candidates: MemoryCandidate[]
+  memories_extracted: number
+  pending_review: boolean
+}
+
+export interface Memory {
+  id: string
+  title: string
+  type: string
+  confidence: number
+  status: string
+  content: string
+  links: string[]
+  tags: string[]
+  path: string
+  created: string
+}
+
+export interface GraphNode {
+  id: string
+  data: {
+    label: string
+    type: string
+    path: string
+    path_id: string
+    tags: string[]
+    color: string
+  }
+  position: { x: number; y: number }
+}
+
+export interface GraphEdge {
+  id: string
+  source: string
+  target: string
+}
+
+export interface GraphData {
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+}
+
+export interface NoteDetail {
+  id: string
+  title: string
+  content: string
+  frontmatter: Record<string, unknown>
+  links: string[]
+  tags: string[]
+  path: string
+}
+
+export interface Tool {
+  name: string
+  description: string
+  access_level: string
+  enabled: boolean
+}
+
+// ── Endpoints ───────────────────────────────────────────────────────────────
+
+export const api = {
+  chat: (message: string, review = false) =>
+    request<ChatResponse>('/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, source: 'web', review }),
+    }),
+
+  search: (q: string, top_k = 10) =>
+    request<Memory[]>(`/search?q=${encodeURIComponent(q)}&top_k=${top_k}`),
+
+  memories: (status?: string, type?: string) => {
+    const params = new URLSearchParams()
+    if (status) params.set('status', status)
+    if (type) params.set('type', type)
+    return request<Memory[]>(`/memories?${params}`)
+  },
+
+  approveMemory: (id: string) =>
+    request<{ ok: boolean }>(`/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'approved' }),
+    }),
+
+  rejectMemory: (id: string) =>
+    request<{ ok: boolean }>(`/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'rejected' }),
+    }),
+
+  deleteMemory: (id: string) =>
+    request<{ ok: boolean }>(`/memories/${id}`, { method: 'DELETE' }),
+
+  graph: () => request<GraphData>('/graph'),
+
+  note: (id: string) => request<NoteDetail>(`/notes/${id}`),
+
+  profile: (section: string) =>
+    request<{ section: string; content: string }>(`/profile/${section}`),
+
+  updateProfile: (section: string) =>
+    request<{ section: string; updated: boolean; content: string }>(
+      `/profile/${section}/update`,
+      { method: 'POST' }
+    ),
+
+  tools: () => request<Tool[]>('/tools'),
+
+  enableTool: (name: string) =>
+    request<{ ok: boolean }>(`/tools/${name}/enable`, { method: 'POST' }),
+
+  disableTool: (name: string) =>
+    request<{ ok: boolean }>(`/tools/${name}/disable`, { method: 'POST' }),
+
+  audit: (lines = 100) => request<{ log: string }>(`/audit?lines=${lines}`),
+
+  ingest: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return fetch(`${BASE}/ingest`, { method: 'POST', body: form }).then(r => r.json())
+  },
+}

@@ -50,10 +50,11 @@ def _wikilinks(links: list[str]) -> str:
     return " ".join(f"[[{l}]]" for l in links)
 
 
-def memory_to_note(memory: ExtractedMemory, overwrite: bool = False) -> Optional[Path]:
+def memory_to_note(memory: ExtractedMemory, overwrite: bool = False, status: str = "approved") -> Optional[Path]:
     """
     Save an ExtractedMemory as a markdown note.
     Returns the path, or None if skipped (already exists and not overwrite).
+    Pass status="pending" to enable review flow (used by API layer).
     """
     path = _target_path(memory)
     if note_exists(path) and not overwrite:
@@ -64,6 +65,7 @@ def memory_to_note(memory: ExtractedMemory, overwrite: bool = False) -> Optional
         "type":       memory.type.value,
         "confidence": memory.confidence,
         "source":     memory.source,
+        "status":     status,
         "created":    memory.timestamp.isoformat(),
         "updated":    memory.timestamp.isoformat(),
         "tags":       memory.tags + [memory.type.value],
