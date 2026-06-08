@@ -44,12 +44,6 @@ log = logging.getLogger(__name__)
 TELEGRAM_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
 MINI_APP_URL     = os.getenv("MINI_APP_URL", "")    # e.g. https://yourapp.example.com
 
-# ── Session storage (SQLite for durability) ───────────────────────────────────
-_sessions = get_session_store()
-
-# ── In-process pending confirmations {callback_key: payload} ─────────────────
-_PENDING: dict[str, dict] = {}
-
 # ── i18n strings ─────────────────────────────────────────────────────────────
 
 _STRINGS = {
@@ -149,10 +143,7 @@ def _get_pending_memories(tenant_id: str, limit: int = 5) -> list[dict]:
 
 
 def _store_pending(payload: dict, tenant_id: str) -> str:
-    import uuid
-    key = uuid.uuid4().hex[:10]
-    _PENDING[key] = {"tenant_id": tenant_id, "payload": payload}
-    return key
+    return get_session_store().store_pending(tenant_id, payload)
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
@@ -177,7 +168,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     tenant_id = _tenant_id(update)
-    _sessions.clear(tenant_id)
+    get_session_store().clear(tenant_id)
     await update.message.reply_text(_t(_lang(update), "reset_done"))
 
 
@@ -208,22 +199,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     tenant_id = _tenant_id(update)
 
     if action == "confirm":
-        pending = _PENDING.pop(payload_key, None)
-        if not pending or pending["tenant_id"] != tenant_id:
+        payload = get_session_store().pop_pending(tenant_id, payload_key)
+        if not payload:
             await query.edit_message_text(_t(lang, "action_expired"))
             return
         await query.edit_message_text(_t(lang, "executing"))
         try:
-            result = await run_in_threadpool(execute_confirmed, pending["payload"])
+            result = await run_in_threadpool(execute_confirmed, payload, tenant_id)
             await query.edit_message_text(result)
         except Exception as e:
             await query.edit_message_text(_t(lang, "error", e=e))
         return
 
     if action == "cancel":
-        pending = _PENDING.get(payload_key)
-        if pending and pending["tenant_id"] == tenant_id:
-            _PENDING.pop(payload_key, None)
+        get_session_store().pop_pending(tenant_id, payload_key)
         await query.edit_message_text(_t(lang, "cancelled"))
         return
 
@@ -256,7 +245,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # Serialize turns per tenant; different tenants run concurrently
     async with acquire_turn(tenant_id):
-        history = _sessions.get_history(tenant_id)
+        sessions = get_session_store()
+        history = sessions.get_history(tenant_id)
         context_packet = await run_in_threadpool(
             get_context_service().build_context,
             tenant_id,
@@ -267,7 +257,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         try:
             result = await run_in_threadpool(
-                run_agent, text, send_update_sync, None, history, context_packet
+                run_agent,
+                text,
+                send_update_sync,
+                update.effective_user.first_name or "the user",
+                history,
+                context_packet,
+                tenant_id,
             )
         except Exception as e:
             await thinking.delete()
@@ -285,7 +281,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 InlineKeyboardButton("❌ cancel",     callback_data=f"cancel:{key}"),
             ]])
             await update.message.reply_text(summary, reply_markup=kb, parse_mode="Markdown")
-            _sessions.append_turn(tenant_id, text, summary)
+            sessions.append_turn(tenant_id, text, summary)
             for i, png in enumerate(result.get("screenshots", [])):
                 await update.message.reply_photo(
                     photo=InputFile(io.BytesIO(png), filename=f"shot_{i}.png"),
@@ -324,7 +320,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await update.message.reply_text(_t(lang, "done"))
 
         response_text = answer or _t(lang, "done")
-        _sessions.append_turn(tenant_id, text, response_text)
+        sessions.append_turn(tenant_id, text, response_text)
 
         asyncio.create_task(_learn(tenant_id, text, response_text))
 

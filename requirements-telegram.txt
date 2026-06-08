@@ -1,5 +1,4 @@
-# Additive Telegram product dependencies
-# Do NOT modify requirements.txt — install this alongside it:
+# Additive Telegram product dependencies:
 #   pip install -r requirements.txt -r requirements-telegram.txt
 
 # Telegram bot SDK (already in requirements.txt but listed for clarity)

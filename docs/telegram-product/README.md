@@ -6,9 +6,9 @@ Multi-tenant Telegram interface for the Zara personal AI memory agent.
 
 | Component | Purpose |
 |---|---|
-| `bot/telegram_auth.py` | HMAC-SHA256 initData validation; `derive_tenant_id()` |
-| `bot/sessions.py` | SQLite session store; per-tenant asyncio.Lock turn serialization |
-| `api/routes/telegram.py` | `POST /api/telegram/auth` — issues session token |
+| `bot/telegram_auth.py` | HMAC-SHA256 Telegram initData validation |
+| `bot/sessions.py` | SQLite/PostgreSQL sessions and cross-worker turn serialization |
+| `api/routes/telegram.py` | `POST /api/telegram/auth` — issues signed session token |
 | `api/routes/research.py` | `POST /api/research` — safe web research with citations |
 | `api/routes/graph.py` | `GET /api/graph/mini` — tenant-scoped memory graph for Mini App |
 | `api/deps.py` | `require_telegram_tenant()` FastAPI dependency |
@@ -48,7 +48,7 @@ The `tenant_id` is **always** derived on the server from the validated
 `X-Telegram-InitData` header:
 
 ```
-Telegram → initData (HMAC-signed) → validate_init_data() → derive_tenant_id() → tenant_id
+Telegram → initData (HMAC-signed) → validate_init_data() → TenantService → tenant_id
 ```
 
 - `GET /api/graph/mini?tenant_id=tg:123` — the query param is **ignored**.
@@ -71,8 +71,10 @@ request and raises `PrivateNetworkError` if any resolved IP is in:
 
 ### Sequential per-tenant turns
 
-Messages from the same `tenant_id` are serialized via an asyncio.Lock in
-`bot/sessions.py:acquire_turn()`. Different tenants run concurrently.
+Messages from the same `tenant_id` are serialized via an asyncio lock locally.
+With PostgreSQL, the same context also holds a PostgreSQL advisory lock, so
+different API or bot processes cannot race the same tenant. Different tenants
+still run concurrently.
 
 ## Running tests
 
@@ -84,7 +86,7 @@ pytest tests/telegram tests/product_api tests/research -v
 
 ### `POST /api/telegram/auth`
 
-Validates Telegram initData and issues a session token.
+Validates Telegram initData and issues an HMAC-signed stateless session token.
 
 **Request:**
 ```json
@@ -95,7 +97,7 @@ Validates Telegram initData and issues a session token.
 ```json
 {
   "token": "...",
-  "tenant_id": "tg:123456789",
+  "tenant_id": "opaque-stable-uuid",
   "user": { "user_id": 123456789, "first_name": "Akmal", ... },
   "expires_in": 86400
 }
@@ -119,7 +121,7 @@ Returns the authenticated tenant's memory graph.
 **Response 200:**
 ```json
 {
-  "tenant_id": "tg:123456789",
+  "tenant_id": "opaque-stable-uuid",
   "nodes": [{ "id": "...", "type": "person", "label": "Alice", "confidence": 0.9 }],
   "edges": [{ "id": "...", "source": "...", "target": "...", "type": "knows" }]
 }

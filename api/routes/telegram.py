@@ -12,21 +12,17 @@ It is always derived from validated Telegram identity.
 from __future__ import annotations
 
 import os
-import secrets
-import time
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
+from api.services.auth_tokens import issue_auth_token, verify_auth_token
 from bot.telegram_auth import validate_init_data
 from api.deps import resolve_telegram_tenant
 
 router = APIRouter()
 
-# Lightweight in-process token store.
-# Production: replace with Redis / signed JWT to survive restarts.
-_token_store: dict[str, dict] = {}   # token → {tenant_id, expires_at, user}
-_TOKEN_TTL = 3600 * 24  # 24 hours
+_TOKEN_TTL = 3600 * 24
 
 
 class TelegramAuthRequest(BaseModel):
@@ -63,13 +59,7 @@ async def telegram_auth(req: TelegramAuthRequest):
         ) from e
 
     tenant_id = resolve_telegram_tenant(user_info)
-    token = secrets.token_urlsafe(32)
-    expires_at = int(time.time()) + _TOKEN_TTL
-    _token_store[token] = {
-        "tenant_id": tenant_id,
-        "expires_at": expires_at,
-        "user": user_info,
-    }
+    token = issue_auth_token(tenant_id, user=user_info, ttl_seconds=_TOKEN_TTL)
 
     return TelegramAuthResponse(
         token=token,
@@ -80,17 +70,11 @@ async def telegram_auth(req: TelegramAuthRequest):
 
 
 def resolve_token(token: str) -> str:
-    """Resolve a session token to a tenant_id; raise 401 if invalid/expired."""
-    entry = _token_store.get(token)
-    if not entry:
+    """Resolve a signed session token to a tenant_id."""
+    try:
+        return str(verify_auth_token(token)["sub"])
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session token",
-        )
-    if int(time.time()) > entry["expires_at"]:
-        del _token_store[token]
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session token expired",
-        )
-    return entry["tenant_id"]
+            detail=str(exc),
+        ) from exc

@@ -1,0 +1,14 @@
+.git
+.venv
+.env
+.env.*
+!.env.production.example
+__pycache__
+*.pyc
+.pytest_cache
+web/node_modules
+web/dist
+zara-vault
+*.db
+*.db-shm
+*.db-wal

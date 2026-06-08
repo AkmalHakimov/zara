@@ -21,6 +21,17 @@ from zara import config
 log = logging.getLogger(__name__)
 
 MAX_TURNS = 20
+PERSONAL_CONNECTOR_TOOLS = {
+    "calendar_read",
+    "calendar_create",
+    "gmail_search",
+    "gmail_read_full",
+    "gmail_download_attachment",
+    "gmail_send",
+    "gmail_draft",
+    "imessage_read",
+    "imessage_send",
+}
 
 # ── Sentinel for write-action confirmation ─────────────────────────────────────
 
@@ -211,9 +222,9 @@ everything and gets shit done. not a bot, not an assistant. a person who knows {
 projects, and people, and actually does things.
 
 <who_you_are>
-you're {owner}'s second brain. you know his calendar, his email, his contacts, his notes, his projects. \
-you can browse the web, read and send emails, create calendar events, search his memory vault, \
-send iMessages. use that access — don't just talk about it.
+you're {owner}'s second brain. use the memory and tools actually provided in this run. \
+you can browse the web and search tenant-scoped memory. personal services such as email or calendar \
+are available only when a connector has been explicitly configured for this user.
 
 you remember things across conversations. when he mentions someone or something, check memory first. \
 never say you don't know without actually looking.
@@ -261,8 +272,13 @@ feel like: that friend who knows your whole life and just handles things.
 # ── Tool executor ─────────────────────────────────────────────────────────────
 
 class AgentRun:
-    def __init__(self, send_update: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        send_update: Optional[Callable[[str], None]] = None,
+        tenant_id: Optional[str] = None,
+    ):
         self._browser    = None
+        self._tenant_id = tenant_id
         self._send_update = send_update or (lambda x: None)
         self._screenshots: list[bytes] = []
         self._files: list[dict] = []   # {"name": str, "data": bytes, "mime": str}
@@ -560,6 +576,18 @@ class AgentRun:
             return f"[python error] {e}"
 
     def _save_memory(self, text: str) -> str:
+        if self._tenant_id:
+            try:
+                from api.deps import get_memory_platform
+                result = get_memory_platform().memory.learn_exchange(
+                    self._tenant_id,
+                    f"Remember this: {text}",
+                    "",
+                    "agent-tool",
+                )
+                return f"memory saved: {sum(result.values())} item(s)"
+            except Exception as e:
+                return f"memory error: {e}"
         try:
             from zara.core.ingest import ingest_text
             r = ingest_text(text, source="agent")
@@ -568,6 +596,20 @@ class AgentRun:
             return f"memory error: {e}"
 
     def _search_memory(self, query: str) -> str:
+        if self._tenant_id:
+            try:
+                from api.deps import get_memory_service
+                results = get_memory_service().search_memories(
+                    self._tenant_id, query, limit=8
+                )
+                if not results:
+                    return "no relevant memories found"
+                return "\n\n".join(
+                    f"[{item.get('type', 'fact')}]\n{item.get('text', '')[:300]}"
+                    for item in results
+                )
+            except Exception as e:
+                return f"memory error: {e}"
         try:
             from zara.core.pipeline import get_pipeline
             from zara.memory.vault import list_note_paths
@@ -640,9 +682,14 @@ class AgentRun:
 
 # ── Execute a confirmed write action ─────────────────────────────────────────
 
-def execute_confirmed(payload: dict) -> str:
+def execute_confirmed(payload: dict, tenant_id: Optional[str] = None) -> str:
     """Called after user taps ✅ in Telegram. Executes the pending write action."""
-    run = AgentRun()
+    if not config.LEGACY_INTEGRATIONS_ENABLED:
+        return (
+            "This personal connector is not enabled. Multi-user deployments "
+            "require a separate OAuth connection for each tenant."
+        )
+    run = AgentRun(tenant_id=tenant_id)
     try:
         action = payload.get("action")
         args   = payload.get("args", {})
@@ -665,6 +712,7 @@ def run_agent(
     owner: Optional[str] = None,
     history: Optional[list] = None,
     context_packet: Optional[dict] = None,
+    tenant_id: Optional[str] = None,
 ) -> dict:
     """
     Run the agentic loop for one user message.
@@ -673,12 +721,14 @@ def run_agent(
       {"answer": str, "screenshots": [bytes]}
       OR {"confirmation_required": True, "summary": str, "payload": dict, "tool": str}
     """
-    from zara.core.pipeline import get_pipeline
-
     owner_name  = owner or config.OWNER_NAME
-    profile_str = get_pipeline()._get_profile_cached()
-    if context_packet:
-        profile_str = context_packet.get("profile") or profile_str
+    if tenant_id:
+        profile_str = context_packet.get("profile", "") if context_packet else ""
+    else:
+        from zara.core.pipeline import get_pipeline
+        profile_str = get_pipeline()._get_profile_cached()
+        if context_packet:
+            profile_str = context_packet.get("profile") or profile_str
     system      = AGENT_SYSTEM.format(owner=owner_name, profile=profile_str)
     if context_packet:
         system += (
@@ -691,7 +741,7 @@ def run_agent(
             "</response_guidance>"
         )
 
-    run = AgentRun(send_update=send_update)
+    run = AgentRun(send_update=send_update, tenant_id=tenant_id)
     try:
         if config.LLM_PROVIDER == "anthropic":
             answer = _loop_anthropic(system, message, run, history=history)
@@ -717,6 +767,11 @@ def run_agent(
 def _openai_tools_schema() -> list[dict]:
     result = []
     for t in TOOLS:
+        if (
+            t["name"] in PERSONAL_CONNECTOR_TOOLS
+            and not config.LEGACY_INTEGRATIONS_ENABLED
+        ):
+            continue
         props = {
             k: {"type": v.get("type", "string"), "description": v.get("description", "")}
             for k, v in t.get("parameters", {}).items()
@@ -788,6 +843,11 @@ def _loop_openai(system: str, message: str, run: AgentRun, history: Optional[lis
 def _anthropic_tools_schema() -> list[dict]:
     result = []
     for t in TOOLS:
+        if (
+            t["name"] in PERSONAL_CONNECTOR_TOOLS
+            and not config.LEGACY_INTEGRATIONS_ENABLED
+        ):
+            continue
         props = {
             k: {"type": v.get("type", "string"), "description": v.get("description", "")}
             for k, v in t.get("parameters", {}).items()

@@ -5,7 +5,8 @@ structured memories, builds an Obsidian-style graph, learns your writing style,
 and retrieves relevant context. OpenClaw owns channels, service integrations,
 tool execution, approvals, and the conversational model.
 
-See [OPENCLAW.md](OPENCLAW.md) for the recommended deployment.
+See [OPENCLAW.md](OPENCLAW.md) for trusted single-owner OpenClaw use.
+See [PRODUCTION.md](PRODUCTION.md) for the multi-user Telegram deployment.
 
 ---
 

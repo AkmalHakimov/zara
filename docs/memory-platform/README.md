@@ -7,7 +7,7 @@ Multi-tenant memory and language intelligence for Zara.
 | Package | Purpose |
 |---|---|
 | `zara/tenancy/` | Tenant validation and domain model |
-| `zara/storage/` | Repository protocols + SQLite/legacy adapters |
+| `zara/storage/` | Repository protocols + SQLite/PostgreSQL/legacy adapters |
 | `zara/intelligence/` | Language detection, style accumulation |
 | `zara/memory/services.py` | `MemoryService`, `UserContextService` |
 | `zara/memory/factory.py` | Public local service composition factory |
@@ -162,14 +162,24 @@ class LanguageStyleService:
 }
 ```
 
-## PostgreSQL / pgvector schema
+## PostgreSQL schema
 
-See `docs/memory-platform/schema.sql` for the production schema.
+The canonical production schema is
+`zara/storage/postgres_schema.sql`. It is applied automatically when
+`MEMORY_AUTO_MIGRATE=true`.
 
-Key differences from SQLite adapter:
-- `embedding` column: `vector(1536)` instead of `TEXT JSON`
-- Index: `CREATE INDEX ON memories USING ivfflat (embedding vector_cosine_ops)`
-- Full-text: `tsvector` column with GIN index instead of FTS5
+Configure:
+
+```dotenv
+MEMORY_BACKEND=postgres
+MEMORY_DATABASE_URL=postgresql://user:password@host:5432/zara
+SESSION_BACKEND=postgres
+SESSION_DATABASE_URL=postgresql://user:password@host:5432/zara
+```
+
+PostgreSQL uses pooled connections, tenant foreign keys, JSONB conversation
+history, GIN full-text search with the multilingual `simple` dictionary, and
+advisory locks to serialize a tenant across processes.
 
 ## Tenant isolation guarantees
 

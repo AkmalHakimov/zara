@@ -93,10 +93,17 @@ export default function Chat() {
     }
   }
 
-  const cancelAction = (msgIdx: number) => {
-    setMessages(prev => prev.map((m, i) =>
-      i === msgIdx ? { ...m, content: 'cancelled.', pendingAction: undefined } : m
-    ))
+  const cancelAction = async (action_id: string, msgIdx: number) => {
+    try {
+      await api.cancelAction(action_id)
+      setMessages(prev => prev.map((m, i) =>
+        i === msgIdx ? { ...m, content: 'cancelled.', pendingAction: undefined } : m
+      ))
+    } catch {
+      setMessages(prev => prev.map((m, i) =>
+        i === msgIdx ? { ...m, content: 'action failed or expired.', pendingAction: undefined } : m
+      ))
+    }
   }
 
   const handleKey = (e: React.KeyboardEvent) => {
@@ -134,7 +141,7 @@ export default function Chat() {
                       <CheckCircle size={12} /> confirm
                     </button>
                     <button
-                      onClick={() => cancelAction(i)}
+                      onClick={() => cancelAction(m.pendingAction!.action_id, i)}
                       className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600/20 border border-red-500/40
                         text-red-400 text-xs hover:bg-red-600/30 transition-colors"
                     >

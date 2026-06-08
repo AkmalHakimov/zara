@@ -76,15 +76,14 @@ export interface ChatResponse {
 
 export interface Memory {
   id: string
-  title: string
   type: string
+  text: string
   confidence: number
   status: string
-  content: string
   links: string[]
   tags: string[]
-  path: string
-  created: string
+  source: string
+  created_at: string | null
 }
 
 export interface GraphNode {
@@ -227,8 +226,14 @@ export const api = {
     request<{ ok: boolean }>(`/tools/${name}/disable`, { method: 'POST' }),
 
   confirmAction: (action_id: string) =>
-    request<{ ok: boolean; answer: string; tool_name: string }>(
-      `/tools/confirm/${action_id}`,
+    request<{ ok: boolean; answer: string }>(
+      `/chat/confirm/${action_id}`,
+      { method: 'POST' }
+    ),
+
+  cancelAction: (action_id: string) =>
+    request<{ ok: boolean }>(
+      `/chat/cancel/${action_id}`,
       { method: 'POST' }
     ),
 

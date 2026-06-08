@@ -4,9 +4,9 @@ SQLite-backed repository implementations for local development and testing.
 All tables include a tenant_id column with a NOT NULL constraint so tenant
 isolation is enforced at the database level, not just in application logic.
 
-Embeddings are stored as JSON-serialized float arrays.  A PostgreSQL/pgvector
-adapter would replace the JSON column with a vector type and use an ivfflat
-index, but the interface remains identical.
+Embeddings are stored as JSON-serialized float arrays. The PostgreSQL adapter
+uses the same repository interface and stores embeddings as JSONB until a
+dedicated vector retrieval path is introduced.
 """
 from __future__ import annotations
 

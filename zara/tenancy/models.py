@@ -49,6 +49,10 @@ class TenantService:
     def __init__(self, tenant_repo) -> None:
         self._repo = tenant_repo
 
+    def get(self, tenant_id: str) -> Optional[TenantRecord]:
+        validate_tenant_id(tenant_id)
+        return self._repo.get(tenant_id)
+
     def resolve_or_create(
         self,
         external_provider: str,

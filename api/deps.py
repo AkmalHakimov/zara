@@ -7,7 +7,7 @@ from typing import Optional
 
 from fastapi import Header, HTTPException, status
 from zara.core.pipeline import get_pipeline, Pipeline
-from zara.memory.factory import MemoryPlatform, create_sqlite_memory_platform
+from zara.memory.factory import MemoryPlatform, create_memory_platform
 
 from bot.telegram_auth import validate_init_data
 from api.services.memory_protocol import (
@@ -16,6 +16,7 @@ from api.services.memory_protocol import (
     FakeMemoryService,
     FakeContextService,
 )
+from api.services.auth_tokens import verify_auth_token
 
 def _use_fake_memory() -> bool:
     return os.getenv("MEMORY_BACKEND", "sqlite").lower() == "fake"
@@ -31,8 +32,7 @@ def get_pipeline_dep() -> Pipeline:
 
 @lru_cache(maxsize=1)
 def get_memory_platform() -> MemoryPlatform:
-    db_path = os.getenv("MEMORY_SQLITE_PATH", "./zara-memory.db")
-    return create_sqlite_memory_platform(db_path)
+    return create_memory_platform()
 
 
 def get_memory_service() -> MemoryServiceProtocol:
@@ -91,6 +91,7 @@ def require_telegram_tenant(
         default=None,
         alias="X-Telegram-InitData",
     ),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> str:
     """
     FastAPI dependency that extracts tenant_id from the X-Telegram-InitData header.
@@ -99,9 +100,21 @@ def require_telegram_tenant(
     The tenant_id is ALWAYS derived from validated Telegram identity —
     the caller never supplies it directly.
     """
+    if x_telegram_init_data:
+        return resolve_tenant_from_init_data(x_telegram_init_data)
+
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            return str(verify_auth_token(authorization[7:].strip())["sub"])
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+            ) from exc
+
     if not x_telegram_init_data:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Telegram-InitData header required",
+            detail="Telegram initData or bearer token required",
         )
-    return resolve_tenant_from_init_data(x_telegram_init_data)
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
