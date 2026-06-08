@@ -1,0 +1,16 @@
+# Additive dependencies for the multi-tenant memory platform.
+# Do NOT merge into requirements.txt on this branch.
+
+# Core (already in requirements.txt — listed for completeness)
+# pydantic>=2.0
+# python-dotenv
+
+# SQLite FTS5 is bundled with Python's standard sqlite3; no extra package needed.
+
+# Optional: PostgreSQL + pgvector (production)
+# asyncpg>=0.29
+# psycopg[binary]>=3.1
+# pgvector>=0.2.4
+
+# Optional: token counting for context packing
+# tiktoken>=0.6

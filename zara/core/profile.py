@@ -64,10 +64,16 @@ def _append_style_evidence(phrases: List[str]) -> None:
 
 # ── Public API ─────────────────────────────────────────────────────────────
 
-def update_profile(section: str = "all", owner: Optional[str] = None) -> dict:
+def update_profile(
+    section: str = "all",
+    owner: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> dict:
     """
     Refresh one or all profile sections using recent extracted memories.
     Returns dict of {section: updated_path}.
+    tenant_id is accepted for forward-compatibility but not used by the
+    legacy vault path.
     """
     init_vault()
     owner  = owner or config.OWNER_NAME
@@ -103,7 +109,11 @@ def update_profile(section: str = "all", owner: Optional[str] = None) -> dict:
     return results
 
 
-def update_style(evidence_phrases: Optional[List[str]] = None, owner: Optional[str] = None) -> str:
+def update_style(
+    evidence_phrases: Optional[List[str]] = None,
+    owner: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> str:
     """
     Update writing-style profile.
     If evidence_phrases provided, append them first.

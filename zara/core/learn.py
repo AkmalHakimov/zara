@@ -82,10 +82,13 @@ def learn_from_exchange(
     zara_response: str,
     source: str = "telegram",
     owner: Optional[str] = None,
+    tenant_id: Optional[str] = None,
 ) -> dict:
     """
     Extract and save structured knowledge from one conversation exchange.
     Returns dict with counts of what was saved.
+    tenant_id is accepted for forward-compatibility with the multi-tenant layer;
+    the legacy vault path does not use it.
     """
     owner_name = owner or config.OWNER_NAME
     saved = {"entities": 0, "user_facts": 0, "tasks": 0, "events": 0}
