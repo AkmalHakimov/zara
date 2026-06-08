@@ -21,7 +21,7 @@ from chromadb.config import Settings
 
 from zara import config
 from zara.memory.models import VaultNote, RetrievedChunk
-from zara.retrieval.embeddings import embed
+from zara.retrieval import embeddings
 
 
 _COLLECTION_NAME = "zara_vault"
@@ -90,7 +90,7 @@ class VectorStore:
         if not texts:
             return 0
 
-        vectors = embed(texts)
+        vectors = embeddings.embed(texts)
         self._col.upsert(
             ids=ids,
             embeddings=vectors,
@@ -108,7 +108,7 @@ class VectorStore:
         if self._col.count() == 0:
             return []
 
-        query_vec = embed([query_text])[0]
+        query_vec = embeddings.embed([query_text])[0]
         results   = self._col.query(
             query_embeddings=[query_vec],
             n_results=min(top_k, self._col.count()),

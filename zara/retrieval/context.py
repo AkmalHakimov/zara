@@ -11,9 +11,10 @@ from zara.memory.models import RetrievedChunk, ContextPacket
 try:
     import tiktoken
     _enc = tiktoken.get_encoding("cl100k_base")
+
     def _count_tokens(text: str) -> int:
         return len(_enc.encode(text))
-except ImportError:
+except Exception:
     def _count_tokens(text: str) -> int:  # type: ignore
         return len(text) // 4  # rough fallback
 

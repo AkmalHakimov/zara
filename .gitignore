@@ -1,4 +1,5 @@
 .env
+.env.production
 .venv/
 __pycache__/
 *.pyc
@@ -16,6 +17,12 @@ zara-vault/audit/
 zara-vault/memories/
 zara-vault/profile/
 zara-vault/style/evidence-log.md
+zara-memory.db
+zara-memory.db-shm
+zara-memory.db-wal
+zara-sessions.db
+zara-sessions.db-shm
+zara-sessions.db-wal
 
 # frontend
 web/node_modules/

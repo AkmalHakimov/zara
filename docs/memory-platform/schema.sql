@@ -1,0 +1,7 @@
+-- Documentation pointer.
+-- The executable PostgreSQL schema is maintained at:
+-- zara/storage/postgres_schema.sql
+--
+-- It is applied automatically on startup when:
+-- MEMORY_BACKEND=postgres
+-- MEMORY_AUTO_MIGRATE=true

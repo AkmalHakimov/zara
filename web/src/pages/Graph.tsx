@@ -1,24 +1,22 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import ForceGraph2D from 'react-force-graph-2d'
-import ReactMarkdown from 'react-markdown'
-import { X, Search } from 'lucide-react'
-import { api, type NoteDetail } from '../api'
+import { X } from 'lucide-react'
+import { api, isMiniApp, type NoteDetail, type MiniGraphNode } from '../api'
 
-// ── Type colors matching Obsidian palette ──────────────────────────────────
 const TYPE_COLOR: Record<string, string> = {
-  person:     '#e05252',  // red
-  project:    '#e8a838',  // orange
-  task:       '#5b9bd5',  // blue
-  event:      '#9b59b6',  // purple
-  preference: '#2ecc71',  // green
-  fact:       '#95a5a6',  // gray
-  email:      '#3498db',  // light blue
-  decision:   '#f39c12',  // amber
-  goal:       '#1abc9c',  // teal
-  style:      '#e74c3c',  // red
-  note:       '#7f8c8d',  // muted gray
-  daily:      '#27ae60',  // dark green
-  entity:     '#8e44ad',  // violet
+  person:     '#e05252',
+  project:    '#e8a838',
+  task:       '#5b9bd5',
+  event:      '#9b59b6',
+  preference: '#2ecc71',
+  fact:       '#95a5a6',
+  email:      '#3498db',
+  decision:   '#f39c12',
+  goal:       '#1abc9c',
+  style:      '#e74c3c',
+  note:       '#7f8c8d',
+  daily:      '#27ae60',
+  entity:     '#8e44ad',
 }
 
 function nodeColor(node: any): string {
@@ -26,36 +24,62 @@ function nodeColor(node: any): string {
 }
 
 function nodeSize(node: any): number {
-  // Larger nodes for more connections
-  const deg = (node.neighbors?.length ?? 0)
-  return Math.max(3, Math.min(14, 3 + deg * 1.2))
+  const deg = node.neighbors?.length ?? 0
+  return Math.max(4, Math.min(16, 4 + deg * 1.5))
+}
+
+interface MiniNodeDetail {
+  id: string; label: string; type: string
+  summary?: string; confidence?: number; updated_at?: string
 }
 
 export default function Graph() {
   const fgRef = useRef<any>(null)
   const [graphData, setGraphData] = useState<{ nodes: any[]; links: any[] }>({ nodes: [], links: [] })
-  const [selected, setSelected]   = useState<NoteDetail | null>(null)
-  const [hoveredNode, setHoveredNode] = useState<any>(null)
-  const [filter, setFilter]       = useState('')
-  const [loading, setLoading]     = useState(true)
+  const [selected, setSelected]     = useState<NoteDetail | null>(null)
+  const [selectedMini, setSelectedMini] = useState<MiniNodeDetail | null>(null)
+  const [loading, setLoading]       = useState(true)
+  const [loadError, setLoadError]   = useState(false)
+  const [showLegend, setShowLegend] = useState(false)
   const [highlightNodes, setHighlightNodes] = useState<Set<string>>(new Set())
   const [highlightLinks, setHighlightLinks] = useState<Set<string>>(new Set())
 
-  useEffect(() => {
-    api.graph().then(data => {
-      // Build adjacency for neighbor-based sizing
-      const nodeMap: Record<string, any> = {}
-      const nodes = data.nodes.map((n: any) => ({
-        id:        n.id,
-        label:     n.data.label,
-        type:      n.data.type ?? 'note',
-        path_id:   n.data.path_id,
-        tags:      n.data.tags ?? [],
-        neighbors: [] as string[],
-      }))
-      nodes.forEach(n => { nodeMap[n.id] = n })
+  const miniApp = isMiniApp()
+  const W = window.innerWidth
+  const H = window.innerHeight
 
-      const links = data.edges.map((e: any) => {
+  const applyForces = useCallback(() => {
+    const fg = fgRef.current
+    if (!fg) return
+    fg.d3Force('charge')?.strength(-220)
+    fg.d3Force('link')?.distance(70)
+    fg.d3Force('center')?.strength(0.05)
+  }, [])
+
+  const loadGraph = useCallback(() => {
+    setLoading(true)
+    setLoadError(false)
+
+    const promise = miniApp ? api.miniGraph({ limit: 300 }) : api.graph()
+
+    promise.then((data: any) => {
+      const nodeMap: Record<string, any> = {}
+
+      const nodes = miniApp
+        ? data.nodes.map((n: MiniGraphNode) => ({
+            id: n.id, label: n.label, type: n.type ?? 'fact',
+            summary: n.summary, confidence: n.confidence,
+            updated_at: n.updated_at, neighbors: [] as string[],
+          }))
+        : data.nodes.map((n: any) => ({
+            id: n.id, label: n.data.label, type: n.data.type ?? 'note',
+            path_id: n.data.path_id, tags: n.data.tags ?? [],
+            neighbors: [] as string[],
+          }))
+
+      nodes.forEach((n: any) => { nodeMap[n.id] = n })
+
+      const links = (miniApp ? data.edges : data.edges).map((e: any) => {
         nodeMap[e.source]?.neighbors.push(e.target)
         nodeMap[e.target]?.neighbors.push(e.source)
         return { id: e.id, source: e.source, target: e.target }
@@ -63,19 +87,18 @@ export default function Graph() {
 
       setGraphData({ nodes, links })
       setLoading(false)
+      setTimeout(applyForces, 100)
+    }).catch(() => {
+      setLoading(false)
+      setLoadError(true)
+    })
+  }, [miniApp, applyForces])
 
-      // Warm up physics then stop
-      setTimeout(() => fgRef.current?.d3Force('charge')?.strength(-60), 100)
-    }).catch(() => setLoading(false))
-  }, [])
+  useEffect(() => { loadGraph() }, [loadGraph])
 
   const handleNodeClick = useCallback((node: any) => {
-    if (!node.path_id) return
-    api.note(node.path_id).then(setSelected).catch(console.error)
-
-    // Highlight node + neighbors
     const neighbors = new Set<string>([node.id, ...(node.neighbors ?? [])])
-    const links     = new Set<string>(
+    const links = new Set<string>(
       graphData.links
         .filter(l => l.source?.id === node.id || l.target?.id === node.id
                   || l.source === node.id || l.target === node.id)
@@ -83,170 +106,183 @@ export default function Graph() {
     )
     setHighlightNodes(neighbors)
     setHighlightLinks(links)
-  }, [graphData.links])
+
+    if (miniApp) {
+      setSelectedMini({ id: node.id, label: node.label, type: node.type,
+        summary: node.summary, confidence: node.confidence, updated_at: node.updated_at })
+      setSelected(null)
+    } else {
+      if (!node.path_id) return
+      api.note(node.path_id).then(note => {
+        setSelected(note)
+        setSelectedMini(null)
+      }).catch(() => {})
+    }
+  }, [graphData.links, miniApp])
 
   const handleBackgroundClick = useCallback(() => {
     setHighlightNodes(new Set())
     setHighlightLinks(new Set())
+    setSelected(null)
+    setSelectedMini(null)
   }, [])
 
   const paintNode = useCallback((node: any, ctx: CanvasRenderingContext2D, globalScale: number) => {
-    const r      = nodeSize(node)
+    const r = nodeSize(node)
     const active = highlightNodes.size === 0 || highlightNodes.has(node.id)
     const color  = nodeColor(node)
-    const alpha  = active ? 1 : 0.15
+    const alpha  = active ? 1 : 0.12
 
-    // Glow for highlighted/hovered
     if (active && highlightNodes.has(node.id) && highlightNodes.size > 0) {
-      ctx.shadowBlur  = 12
-      ctx.shadowColor = color
+      ctx.shadowBlur = 14; ctx.shadowColor = color
     } else {
       ctx.shadowBlur = 0
     }
-
     ctx.beginPath()
     ctx.arc(node.x!, node.y!, r, 0, 2 * Math.PI)
     ctx.fillStyle = color + Math.round(alpha * 255).toString(16).padStart(2, '0')
     ctx.fill()
     ctx.shadowBlur = 0
 
-    // Label — only show when zoomed in enough or highlighted
-    const showLabel = globalScale > 1.2 || (highlightNodes.size > 0 && highlightNodes.has(node.id))
-    const matchesFilter = filter && node.label.toLowerCase().includes(filter.toLowerCase())
-
-    if (showLabel || matchesFilter || node.id === hoveredNode?.id) {
-      const fontSize = Math.max(8, 10 / globalScale)
-      ctx.font        = `${fontSize}px Inter, sans-serif`
-      ctx.fillStyle   = active ? '#e2e8f0' : '#e2e8f033'
-      ctx.textAlign   = 'center'
-      ctx.fillText(node.label, node.x!, node.y! + r + fontSize * 1.1)
+    const showLabel = globalScale > 1.4 || (highlightNodes.size > 0 && highlightNodes.has(node.id))
+    if (showLabel) {
+      const fontSize = Math.max(9, 11 / globalScale)
+      ctx.font = `${fontSize}px Inter, sans-serif`
+      ctx.fillStyle = active ? '#e2e8f0' : '#e2e8f033'
+      ctx.textAlign = 'center'
+      const maxLen = 24
+      const label = node.label.length > maxLen ? node.label.slice(0, maxLen) + '…' : node.label
+      ctx.fillText(label, node.x!, node.y! + r + fontSize * 1.2)
     }
-  }, [highlightNodes, hoveredNode, filter])
+  }, [highlightNodes])
 
   const paintLink = useCallback((link: any, ctx: CanvasRenderingContext2D) => {
     const active = highlightLinks.size === 0 || highlightLinks.has(link.id)
-    ctx.strokeStyle = active ? '#4a5568cc' : '#4a556833'
-    ctx.lineWidth   = active && highlightLinks.has(link.id) ? 1.5 : 0.8
-    const src = link.source, tgt = link.target
-    const sx  = src.x ?? src, sy = src.y ?? src
-    const tx  = tgt.x ?? tgt, ty = tgt.y ?? tgt
-    ctx.beginPath()
-    ctx.moveTo(sx, sy)
-    ctx.lineTo(tx, ty)
-    ctx.stroke()
+    ctx.strokeStyle = active ? '#4a5568cc' : '#4a556822'
+    ctx.lineWidth   = active && highlightLinks.has(link.id) ? 1.5 : 0.6
+    const sx = (link.source?.x ?? link.source), sy = (link.source?.y ?? link.source)
+    const tx = (link.target?.x ?? link.target), ty = (link.target?.y ?? link.target)
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); ctx.stroke()
   }, [highlightLinks])
 
-  // Filter: dim non-matching nodes
-  const filteredData = filter ? {
-    ...graphData,
-    nodes: graphData.nodes.map(n => ({
-      ...n,
-      _dimmed: !n.label.toLowerCase().includes(filter.toLowerCase()),
-    }))
-  } : graphData
+  const closePanel = useCallback(() => {
+    setSelected(null); setSelectedMini(null)
+    setHighlightNodes(new Set()); setHighlightLinks(new Set())
+  }, [])
+
+  // unique types present in current graph
+  const presentTypes = [...new Set(graphData.nodes.map(n => n.type))].filter(Boolean)
 
   return (
-    <div className="relative w-full h-full bg-[#0f1117]">
+    <div className="relative bg-[#0d0f18]" style={{ width: W, height: H, overflow: 'hidden' }}>
 
-      {/* Search */}
-      <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
-        <div className="flex items-center gap-2 bg-[#1a1d27]/90 border border-[#2a2d3e] rounded-lg px-3 py-2">
-          <Search size={14} className="text-slate-500" />
-          <input
-            value={filter}
-            onChange={e => setFilter(e.target.value)}
-            placeholder="Filter nodes…"
-            className="bg-transparent text-sm text-slate-200 placeholder-slate-600 focus:outline-none w-40"
-          />
-        </div>
-        <span className="text-xs text-slate-600">
-          {graphData.nodes.length} nodes · {graphData.links.length} edges
+      {/* Top bar */}
+      <div className="absolute top-0 left-0 right-0 z-10 flex items-center justify-between px-3 pt-3 pb-2 pointer-events-none">
+        <span className="text-[11px] text-slate-500 pointer-events-none">
+          {graphData.nodes.length} memories
         </span>
+        <button
+          className="pointer-events-auto text-[11px] text-slate-500 bg-[#1a1d27]/80 border border-[#2a2d3e] rounded-full px-3 py-1"
+          onClick={() => setShowLegend(v => !v)}
+        >
+          {showLegend ? 'hide' : 'legend'}
+        </button>
       </div>
 
-      {/* Legend */}
-      <div className="absolute top-4 right-4 z-10 bg-[#1a1d27]/90 border border-[#2a2d3e] rounded-lg p-3 space-y-1">
-        {Object.entries(TYPE_COLOR).slice(0, 8).map(([type, color]) => (
-          <div key={type} className="flex items-center gap-2">
-            <div className="w-2.5 h-2.5 rounded-full" style={{ background: color }} />
-            <span className="text-xs text-slate-400">{type}</span>
-          </div>
-        ))}
-      </div>
-
-      {loading && (
-        <div className="absolute inset-0 flex items-center justify-center z-20">
-          <span className="text-slate-500 text-sm animate-pulse">Loading graph…</span>
+      {/* Legend — compact, togglable */}
+      {showLegend && (
+        <div className="absolute top-10 right-3 z-20 bg-[#1a1d27]/95 border border-[#2a2d3e] rounded-xl p-3 grid grid-cols-2 gap-x-4 gap-y-1.5">
+          {presentTypes.map(type => (
+            <div key={type} className="flex items-center gap-1.5">
+              <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: TYPE_COLOR[type] ?? '#94a3b8' }} />
+              <span className="text-[10px] text-slate-400">{type}</span>
+            </div>
+          ))}
         </div>
       )}
 
+      {/* Loading */}
+      {loading && (
+        <div className="absolute inset-0 flex items-center justify-center z-20">
+          <span className="text-slate-500 text-sm animate-pulse">loading memories…</span>
+        </div>
+      )}
+
+      {/* Error */}
+      {loadError && !loading && (
+        <div className="absolute inset-0 flex items-center justify-center z-20" onClick={loadGraph}>
+          <span className="text-rose-400 text-sm">failed to load — tap to retry</span>
+        </div>
+      )}
+
+      {/* Graph canvas */}
       <ForceGraph2D
         ref={fgRef}
-        graphData={filteredData}
-        backgroundColor="#0f1117"
+        graphData={graphData}
+        width={W}
+        height={H}
+        backgroundColor="#0d0f18"
         nodeCanvasObject={paintNode}
         nodeCanvasObjectMode={() => 'replace'}
         linkCanvasObject={paintLink}
         linkCanvasObjectMode={() => 'replace'}
         onNodeClick={handleNodeClick}
-        onNodeHover={node => setHoveredNode(node)}
         onBackgroundClick={handleBackgroundClick}
-        nodeRelSize={4}
-        linkDirectionalParticles={0}
-        d3AlphaDecay={0.015}
-        d3VelocityDecay={0.3}
-        cooldownTicks={200}
+        nodeRelSize={5}
+        d3AlphaDecay={0.008}
+        d3VelocityDecay={0.25}
+        cooldownTicks={400}
         enableNodeDrag={true}
         enableZoomInteraction={true}
+        minZoom={0.3}
+        maxZoom={8}
       />
 
-      {/* Node detail panel */}
-      {selected && (
-        <div className="absolute right-0 top-0 h-full w-80 bg-[#1a1d27]/95 border-l border-[#2a2d3e]
-          overflow-y-auto z-20 p-4 space-y-3 backdrop-blur-sm">
+      {/* Node detail — bottom sheet on mobile */}
+      {(selected || selectedMini) && (
+        <div className="absolute bottom-0 left-0 right-0 z-30 bg-[#1a1d27]/97 border-t border-[#2a2d3e] rounded-t-2xl p-4 space-y-3 backdrop-blur-sm max-h-[50vh] overflow-y-auto">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div
-                className="w-3 h-3 rounded-full flex-shrink-0"
-                style={{ background: TYPE_COLOR[selected.type ?? 'note'] ?? '#94a3b8' }}
-              />
-              <h2 className="font-semibold text-sm text-slate-200 truncate">{selected.title}</h2>
+              <div className="w-3 h-3 rounded-full flex-shrink-0"
+                style={{ background: TYPE_COLOR[(selectedMini?.type ?? (selected?.frontmatter?.type as string)) ?? 'note'] ?? '#94a3b8' }} />
+              <h2 className="font-semibold text-sm text-slate-200 leading-tight">
+                {selectedMini?.label ?? selected?.title}
+              </h2>
             </div>
-            <button
-              onClick={() => { setSelected(null); setHighlightNodes(new Set()); setHighlightLinks(new Set()) }}
-              className="text-slate-600 hover:text-slate-300 ml-2 flex-shrink-0"
-            >
+            <button onClick={closePanel} className="text-slate-500 hover:text-slate-300 ml-2 flex-shrink-0">
               <X size={16} />
             </button>
           </div>
 
-          {selected.tags?.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {selected.tags.map((t: string) => (
-                <span key={t} className="text-xs bg-[#2a2d3e] text-slate-400 rounded px-1.5 py-0.5">#{t}</span>
-              ))}
+          {selectedMini && (
+            <div className="space-y-1.5">
+              <div className="flex gap-2">
+                <span className="text-[11px] text-slate-500 w-20 shrink-0">type</span>
+                <span className="text-[11px] text-slate-300">{selectedMini.type}</span>
+              </div>
+              {selectedMini.confidence !== undefined && (
+                <div className="flex gap-2">
+                  <span className="text-[11px] text-slate-500 w-20 shrink-0">confidence</span>
+                  <span className="text-[11px] text-slate-300">{Math.round(selectedMini.confidence * 100)}%</span>
+                </div>
+              )}
+              {selectedMini.summary && (
+                <p className="text-xs text-slate-300 leading-relaxed pt-1">{selectedMini.summary}</p>
+              )}
             </div>
           )}
 
-          <div className="text-xs text-slate-300 prose prose-invert prose-sm max-w-none leading-relaxed">
-            <ReactMarkdown>{selected.content || '*(empty)*'}</ReactMarkdown>
-          </div>
-
-          {selected.links?.length > 0 && (
-            <div>
-              <p className="text-xs font-medium text-slate-500 mb-1">Links</p>
-              <div className="flex flex-wrap gap-1">
-                {selected.links.map((l: string) => (
-                  <span key={l} className="text-xs bg-indigo-900/40 text-indigo-300 rounded px-1.5 py-0.5 cursor-pointer
-                    hover:bg-indigo-800/60"
-                    onClick={() => {
-                      const node = graphData.nodes.find(n => n.id === l || n.label === l)
-                      if (node) handleNodeClick(node)
-                    }}
-                  >[[{l}]]</span>
-                ))}
-              </div>
-            </div>
+          {selected && (
+            <>
+              {selected.tags?.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {selected.tags.map((tag: string) => (
+                    <span key={tag} className="text-[10px] bg-[#2a2d3e] text-slate-400 rounded px-1.5 py-0.5">#{tag}</span>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-slate-300 leading-relaxed">{selected.content?.slice(0, 300) || '(empty)'}</p>
+            </>
           )}
         </div>
       )}

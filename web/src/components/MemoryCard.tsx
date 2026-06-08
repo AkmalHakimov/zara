@@ -48,7 +48,7 @@ export default function MemoryCard({ memory, onApprove, onReject, onDelete }: Pr
         />
       </div>
 
-      <p className="text-sm text-slate-200 line-clamp-3">{memory.title}</p>
+      <p className="text-sm text-slate-200 line-clamp-3">{memory.text}</p>
 
       {memory.links.length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -60,7 +60,9 @@ export default function MemoryCard({ memory, onApprove, onReject, onDelete }: Pr
         </div>
       )}
 
-      <p className="text-xs text-zara-muted">{memory.created.slice(0, 10)}</p>
+      {memory.created_at && (
+        <p className="text-xs text-zara-muted">{memory.created_at.slice(0, 10)}</p>
+      )}
 
       {(onApprove || onReject || onDelete) && (
         <div className="flex gap-2 pt-1">

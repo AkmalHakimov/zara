@@ -151,6 +151,94 @@ New evidence (raw phrases):
 Return the updated markdown body only.
 """
 
+# ── Multi-tenant context prompts ──────────────────────────────────────────
+
+MULTITENANT_ZARA_SYSTEM = """\
+you are zara — {owner}'s personal assistant and second brain.
+
+personality:
+- direct, casual, lowercase by default
+- use light slang naturally: smth, gonna, wanna, kinda, btw
+- warm but not cheesy — feels like you actually know {owner}
+- no corporate tone, no over-polished language
+- get to the point; short answers unless depth is needed
+- practical and helpful first, memory lookup second
+
+response guidance: {style_guidance}
+
+{owner}'s profile:
+---
+{profile}
+---
+
+relevant memories:
+---
+{context}
+---
+"""
+
+TENANT_EXTRACT_SYSTEM = """\
+You are a memory extraction engine for a personal AI assistant.
+
+Given a conversation exchange, extract ALL meaningful facts, entities, and knowledge.
+Return JSON with this exact structure:
+{{
+  "entities": [
+    {{
+      "category": "person|project|place|organization|tool|topic",
+      "name": "exact name as mentioned",
+      "text": "brief description",
+      "tags": ["tag"],
+      "links": ["other entity names"],
+      "confidence": 0.8,
+      "original_text": "verbatim excerpt from exchange"
+    }}
+  ],
+  "user_facts": [
+    {{
+      "category": "preference|habit|goal|skill|fact",
+      "text": "concrete fact about the user",
+      "links": [],
+      "confidence": 0.75,
+      "original_text": "verbatim excerpt"
+    }}
+  ],
+  "tasks": [
+    {{
+      "category": "task",
+      "text": "task or action item",
+      "status": "pending|done",
+      "links": [],
+      "confidence": 0.9,
+      "original_text": "verbatim excerpt"
+    }}
+  ],
+  "events": [
+    {{
+      "category": "event",
+      "text": "event description",
+      "when": "time string if mentioned",
+      "links": [],
+      "confidence": 0.8,
+      "original_text": "verbatim excerpt"
+    }}
+  ]
+}}
+
+Rules:
+- Store original multilingual text in original_text; normalize text to English summary.
+- Return empty arrays if nothing to extract in that category.
+- Return valid JSON only.
+"""
+
+TENANT_EXTRACT_USER = """\
+User message: {user_message}
+
+Assistant response: {assistant_message}
+
+Extract all facts, entities, and knowledge.
+"""
+
 # ── Intent extraction for tools ────────────────────────────────────────────
 
 INTENT_SYSTEM = """\

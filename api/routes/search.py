@@ -1,18 +1,17 @@
-"""GET /api/search"""
-from __future__ import annotations
+"""Authenticated tenant-scoped memory search."""
 from fastapi import APIRouter, Depends, Query
 
-from api.deps import get_pipeline_dep
-from zara.core.pipeline import Pipeline
+from api.deps import get_memory_service, require_telegram_tenant
+from api.services.memory_protocol import MemoryServiceProtocol
 
 router = APIRouter()
 
 
 @router.get("/search")
 async def search(
-    q: str = Query(..., description="Search query"),
+    q: str = Query(...),
     top_k: int = Query(10, le=50),
-    pipeline: Pipeline = Depends(get_pipeline_dep),
+    tenant_id: str = Depends(require_telegram_tenant),
+    memory_svc: MemoryServiceProtocol = Depends(get_memory_service),
 ):
-    results = pipeline.search(q, top_k=top_k)
-    return results
+    return memory_svc.search_memories(tenant_id, q, limit=top_k)

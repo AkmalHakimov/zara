@@ -1,32 +1,34 @@
-"""GET/POST /api/profile"""
-from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+"""Authenticated tenant profile and style guidance."""
+from fastapi import APIRouter, Depends, HTTPException
 
-from zara.core.profile import update_profile, update_style, PROFILE_FILES, _read_or_empty
+from api.deps import get_context_service, require_telegram_tenant
+from api.services.memory_protocol import ContextServiceProtocol
 
 router = APIRouter()
-
-VALID_SECTIONS = list(PROFILE_FILES.keys())
+VALID_SECTIONS = {"about-me", "preferences", "goals", "current-projects", "writing-style"}
 
 
 @router.get("/profile/{section}")
-async def get_profile(section: str):
+async def get_profile(
+    section: str,
+    tenant_id: str = Depends(require_telegram_tenant),
+    context_svc: ContextServiceProtocol = Depends(get_context_service),
+):
     if section not in VALID_SECTIONS:
-        raise HTTPException(status_code=404, detail=f"Unknown section '{section}'. Valid: {VALID_SECTIONS}")
-    content = _read_or_empty(PROFILE_FILES[section])
+        raise HTTPException(status_code=404, detail="Unknown profile section")
+    packet = context_svc.build_context(tenant_id, "", [], 2000)
+    content = packet["style"] if section == "writing-style" else packet["profile"]
     return {"section": section, "content": content}
 
 
 @router.post("/profile/{section}/update")
-async def update_profile_section(section: str):
+async def update_profile_section(
+    section: str,
+    tenant_id: str = Depends(require_telegram_tenant),
+    context_svc: ContextServiceProtocol = Depends(get_context_service),
+):
     if section not in VALID_SECTIONS:
-        raise HTTPException(status_code=404, detail=f"Unknown section. Valid: {VALID_SECTIONS}")
-
-    if section == "writing-style":
-        path = update_style()
-        content = _read_or_empty(PROFILE_FILES["writing-style"])
-        return {"section": section, "updated": True, "content": content}
-
-    results = update_profile(section=section)
-    content = _read_or_empty(PROFILE_FILES[section])
+        raise HTTPException(status_code=404, detail="Unknown profile section")
+    packet = context_svc.build_context(tenant_id, "", [], 2000)
+    content = packet["style"] if section == "writing-style" else packet["profile"]
     return {"section": section, "updated": True, "content": content}

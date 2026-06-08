@@ -1,6 +1,7 @@
 import React from 'react'
 import { NavLink } from 'react-router-dom'
 import { MessageSquare, Share2, Archive, User, Wrench } from 'lucide-react'
+import { isMiniApp } from '../api'
 
 const nav = [
   { to: '/',         icon: MessageSquare, label: 'Chat'      },
@@ -11,6 +12,14 @@ const nav = [
 ]
 
 export default function Layout({ children }: { children: React.ReactNode }) {
+  if (isMiniApp()) {
+    return (
+      <div className="w-screen h-screen bg-zara-bg text-slate-200 overflow-hidden">
+        {children}
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-screen bg-zara-bg text-slate-200 overflow-hidden">
       {/* Sidebar */}
