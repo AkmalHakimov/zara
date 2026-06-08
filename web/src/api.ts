@@ -2,10 +2,41 @@
 
 const BASE = '/api'
 
+/**
+ * Return the Telegram initData string if running inside a Mini App,
+ * or null when running in a regular browser.
+ *
+ * The server validates this with HMAC-SHA256; it must NEVER be
+ * spoofed or forwarded without the bot token on the server side.
+ */
+export function getTelegramInitData(): string | null {
+  try {
+    const tg = (window as any).Telegram?.WebApp
+    if (tg?.initData) return tg.initData as string
+  } catch {}
+  return null
+}
+
+export function isMiniApp(): boolean {
+  return getTelegramInitData() !== null
+}
+
+function buildHeaders(extra?: HeadersInit): HeadersInit {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(extra as Record<string, string>),
+  }
+  const initData = getTelegramInitData()
+  if (initData) {
+    headers['X-Telegram-InitData'] = initData
+  }
+  return headers
+}
+
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...opts?.headers },
     ...opts,
+    headers: buildHeaders(opts?.headers as HeadersInit),
   })
   if (!res.ok) {
     const err = await res.text()
@@ -80,6 +111,29 @@ export interface GraphData {
   edges: GraphEdge[]
 }
 
+/** Agent 1 graph shape returned by GET /api/graph/mini */
+export interface MiniGraphNode {
+  id: string
+  type: string
+  label: string
+  summary?: string
+  confidence?: number
+  updated_at?: string
+}
+
+export interface MiniGraphEdge {
+  id: string
+  source: string
+  target: string
+  type?: string
+}
+
+export interface MiniGraphData {
+  tenant_id: string
+  nodes: MiniGraphNode[]
+  edges: MiniGraphEdge[]
+}
+
 export interface NoteDetail {
   id: string
   title: string
@@ -136,6 +190,22 @@ export const api = {
     request<{ ok: boolean }>(`/memories/${id}`, { method: 'DELETE' }),
 
   graph: () => request<GraphData>('/graph'),
+
+  /** Telegram Mini App — tenant-scoped graph. Requires X-Telegram-InitData header (injected automatically). */
+  miniGraph: (params?: { node_type?: string; search?: string; limit?: number }) => {
+    const p = new URLSearchParams()
+    if (params?.node_type) p.set('node_type', params.node_type)
+    if (params?.search)    p.set('search', params.search)
+    if (params?.limit)     p.set('limit', String(params.limit))
+    const qs = p.toString() ? `?${p}` : ''
+    return request<MiniGraphData>(`/graph/mini${qs}`)
+  },
+
+  research: (query: string) =>
+    request<{ query: string; answer: string; sources: Array<{ title: string; url: string; excerpt: string; retrieved_at: string }> }>(
+      '/research',
+      { method: 'POST', body: JSON.stringify({ query }) },
+    ),
 
   note: (id: string) => request<NoteDetail>(`/notes/${id}`),
 

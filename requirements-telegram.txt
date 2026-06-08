@@ -1,0 +1,18 @@
+# Additive Telegram product dependencies
+# Do NOT modify requirements.txt — install this alongside it:
+#   pip install -r requirements.txt -r requirements-telegram.txt
+
+# Telegram bot SDK (already in requirements.txt but listed for clarity)
+python-telegram-bot[webhooks]>=21.0
+
+# Async HTTP client for research service
+httpx>=0.27.0
+
+# ASGI concurrency helper (also in requirements.txt via starlette/fastapi)
+starlette>=0.37.0
+
+# Sessions and storage (SQLite3 is stdlib — no extra dep needed)
+
+# Test extras
+pytest>=8.0
+pytest-asyncio>=0.23

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import ForceGraph2D from 'react-force-graph-2d'
 import ReactMarkdown from 'react-markdown'
 import { X, Search } from 'lucide-react'
-import { api, type NoteDetail } from '../api'
+import { api, isMiniApp, type NoteDetail, type MiniGraphNode } from '../api'
+import { t } from '../i18n'
 
 // ── Type colors matching Obsidian palette ──────────────────────────────────
 const TYPE_COLOR: Record<string, string> = {
@@ -31,48 +32,93 @@ function nodeSize(node: any): number {
   return Math.max(3, Math.min(14, 3 + deg * 1.2))
 }
 
+// Mini App selected node detail (Agent 1 graph shape — no path_id, uses summary)
+interface MiniNodeDetail {
+  id: string
+  label: string
+  type: string
+  summary?: string
+  confidence?: number
+  updated_at?: string
+}
+
 export default function Graph() {
   const fgRef = useRef<any>(null)
   const [graphData, setGraphData] = useState<{ nodes: any[]; links: any[] }>({ nodes: [], links: [] })
-  const [selected, setSelected]   = useState<NoteDetail | null>(null)
+  const [selected, setSelected]       = useState<NoteDetail | null>(null)
+  const [selectedMini, setSelectedMini] = useState<MiniNodeDetail | null>(null)
   const [hoveredNode, setHoveredNode] = useState<any>(null)
-  const [filter, setFilter]       = useState('')
-  const [loading, setLoading]     = useState(true)
+  const [filter, setFilter]           = useState('')
+  const [loading, setLoading]         = useState(true)
+  const [loadError, setLoadError]     = useState(false)
   const [highlightNodes, setHighlightNodes] = useState<Set<string>>(new Set())
   const [highlightLinks, setHighlightLinks] = useState<Set<string>>(new Set())
 
-  useEffect(() => {
-    api.graph().then(data => {
-      // Build adjacency for neighbor-based sizing
-      const nodeMap: Record<string, any> = {}
-      const nodes = data.nodes.map((n: any) => ({
-        id:        n.id,
-        label:     n.data.label,
-        type:      n.data.type ?? 'note',
-        path_id:   n.data.path_id,
-        tags:      n.data.tags ?? [],
-        neighbors: [] as string[],
-      }))
-      nodes.forEach(n => { nodeMap[n.id] = n })
+  const miniApp = isMiniApp()
 
-      const links = data.edges.map((e: any) => {
-        nodeMap[e.source]?.neighbors.push(e.target)
-        nodeMap[e.target]?.neighbors.push(e.source)
-        return { id: e.id, source: e.source, target: e.target }
+  const loadGraph = useCallback(() => {
+    setLoading(true)
+    setLoadError(false)
+
+    if (miniApp) {
+      api.miniGraph({ limit: 300 }).then(data => {
+        const nodeMap: Record<string, any> = {}
+        const nodes = data.nodes.map((n: MiniGraphNode) => ({
+          id:        n.id,
+          label:     n.label,
+          type:      n.type ?? 'fact',
+          summary:   n.summary,
+          confidence: n.confidence,
+          updated_at: n.updated_at,
+          neighbors: [] as string[],
+        }))
+        nodes.forEach(n => { nodeMap[n.id] = n })
+
+        const links = data.edges.map((e: any) => {
+          nodeMap[e.source]?.neighbors.push(e.target)
+          nodeMap[e.target]?.neighbors.push(e.source)
+          return { id: e.id, source: e.source, target: e.target }
+        })
+
+        setGraphData({ nodes, links })
+        setLoading(false)
+        setTimeout(() => fgRef.current?.d3Force('charge')?.strength(-80), 100)
+      }).catch(() => {
+        setLoading(false)
+        setLoadError(true)
       })
+    } else {
+      api.graph().then(data => {
+        const nodeMap: Record<string, any> = {}
+        const nodes = data.nodes.map((n: any) => ({
+          id:        n.id,
+          label:     n.data.label,
+          type:      n.data.type ?? 'note',
+          path_id:   n.data.path_id,
+          tags:      n.data.tags ?? [],
+          neighbors: [] as string[],
+        }))
+        nodes.forEach(n => { nodeMap[n.id] = n })
 
-      setGraphData({ nodes, links })
-      setLoading(false)
+        const links = data.edges.map((e: any) => {
+          nodeMap[e.source]?.neighbors.push(e.target)
+          nodeMap[e.target]?.neighbors.push(e.source)
+          return { id: e.id, source: e.source, target: e.target }
+        })
 
-      // Warm up physics then stop
-      setTimeout(() => fgRef.current?.d3Force('charge')?.strength(-60), 100)
-    }).catch(() => setLoading(false))
-  }, [])
+        setGraphData({ nodes, links })
+        setLoading(false)
+        setTimeout(() => fgRef.current?.d3Force('charge')?.strength(-60), 100)
+      }).catch(() => {
+        setLoading(false)
+        setLoadError(true)
+      })
+    }
+  }, [miniApp])
+
+  useEffect(() => { loadGraph() }, [loadGraph])
 
   const handleNodeClick = useCallback((node: any) => {
-    if (!node.path_id) return
-    api.note(node.path_id).then(setSelected).catch(console.error)
-
     // Highlight node + neighbors
     const neighbors = new Set<string>([node.id, ...(node.neighbors ?? [])])
     const links     = new Set<string>(
@@ -83,7 +129,18 @@ export default function Graph() {
     )
     setHighlightNodes(neighbors)
     setHighlightLinks(links)
-  }, [graphData.links])
+
+    if (miniApp) {
+      // Mini App: show inline node details (no vault note fetch)
+      setSelectedMini({ id: node.id, label: node.label, type: node.type,
+        summary: node.summary, confidence: node.confidence, updated_at: node.updated_at })
+      setSelected(null)
+    } else {
+      if (!node.path_id) return
+      api.note(node.path_id).then(setSelected).catch(console.error)
+      setSelectedMini(null)
+    }
+  }, [graphData.links, miniApp])
 
   const handleBackgroundClick = useCallback(() => {
     setHighlightNodes(new Set())
@@ -155,7 +212,7 @@ export default function Graph() {
           <input
             value={filter}
             onChange={e => setFilter(e.target.value)}
-            placeholder="Filter nodes…"
+            placeholder={t('searchPlaceholder')}
             className="bg-transparent text-sm text-slate-200 placeholder-slate-600 focus:outline-none w-40"
           />
         </div>
@@ -176,7 +233,16 @@ export default function Graph() {
 
       {loading && (
         <div className="absolute inset-0 flex items-center justify-center z-20">
-          <span className="text-slate-500 text-sm animate-pulse">Loading graph…</span>
+          <span className="text-slate-500 text-sm animate-pulse">{t('loading')}</span>
+        </div>
+      )}
+
+      {loadError && !loading && (
+        <div
+          className="absolute inset-0 flex items-center justify-center z-20 cursor-pointer"
+          onClick={loadGraph}
+        >
+          <span className="text-rose-400 text-sm">{t('loadError')}</span>
         </div>
       )}
 
@@ -200,15 +266,15 @@ export default function Graph() {
         enableZoomInteraction={true}
       />
 
-      {/* Node detail panel */}
-      {selected && (
+      {/* Legacy vault node detail panel */}
+      {selected && !miniApp && (
         <div className="absolute right-0 top-0 h-full w-80 bg-[#1a1d27]/95 border-l border-[#2a2d3e]
           overflow-y-auto z-20 p-4 space-y-3 backdrop-blur-sm">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <div
                 className="w-3 h-3 rounded-full flex-shrink-0"
-                style={{ background: TYPE_COLOR[selected.type ?? 'note'] ?? '#94a3b8' }}
+                style={{ background: TYPE_COLOR[(selected.frontmatter?.type as string) ?? 'note'] ?? '#94a3b8' }}
               />
               <h2 className="font-semibold text-sm text-slate-200 truncate">{selected.title}</h2>
             </div>
@@ -222,8 +288,8 @@ export default function Graph() {
 
           {selected.tags?.length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {selected.tags.map((t: string) => (
-                <span key={t} className="text-xs bg-[#2a2d3e] text-slate-400 rounded px-1.5 py-0.5">#{t}</span>
+              {selected.tags.map((tag: string) => (
+                <span key={tag} className="text-xs bg-[#2a2d3e] text-slate-400 rounded px-1.5 py-0.5">#{tag}</span>
               ))}
             </div>
           )}
@@ -246,6 +312,54 @@ export default function Graph() {
                   >[[{l}]]</span>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mini App node detail panel */}
+      {selectedMini && miniApp && (
+        <div className="absolute right-0 top-0 h-full w-72 bg-[#1a1d27]/95 border-l border-[#2a2d3e]
+          overflow-y-auto z-20 p-4 space-y-3 backdrop-blur-sm">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div
+                className="w-3 h-3 rounded-full flex-shrink-0"
+                style={{ background: TYPE_COLOR[selectedMini.type] ?? '#94a3b8' }}
+              />
+              <h2 className="font-semibold text-sm text-slate-200 truncate">{selectedMini.label}</h2>
+            </div>
+            <button
+              onClick={() => { setSelectedMini(null); setHighlightNodes(new Set()); setHighlightLinks(new Set()) }}
+              className="text-slate-600 hover:text-slate-300 ml-2 flex-shrink-0"
+              aria-label={t('close')}
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex gap-2">
+              <span className="text-xs text-slate-500 w-20 shrink-0">{t('type')}</span>
+              <span className="text-xs text-slate-300">{selectedMini.type}</span>
+            </div>
+            {selectedMini.confidence !== undefined && (
+              <div className="flex gap-2">
+                <span className="text-xs text-slate-500 w-20 shrink-0">{t('confidence')}</span>
+                <span className="text-xs text-slate-300">{Math.round(selectedMini.confidence * 100)}%</span>
+              </div>
+            )}
+            {selectedMini.updated_at && (
+              <div className="flex gap-2">
+                <span className="text-xs text-slate-500 w-20 shrink-0">{t('updated')}</span>
+                <span className="text-xs text-slate-400">{new Date(selectedMini.updated_at).toLocaleDateString()}</span>
+              </div>
+            )}
+          </div>
+
+          {selectedMini.summary && (
+            <div className="text-xs text-slate-300 leading-relaxed">
+              {selectedMini.summary}
             </div>
           )}
         </div>
