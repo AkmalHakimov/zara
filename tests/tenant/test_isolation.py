@@ -85,6 +85,24 @@ class TestMemoryIsolation:
         assert len(alice_mems) == 1
         assert len(bob_mems) == 1
 
+    def test_identical_ids_cannot_overwrite_another_tenant(self, mem_repo):
+        shared_id = "same-record-id"
+        mem_repo.save(MemoryRecord(
+            id=shared_id,
+            tenant_id="alice",
+            memory_type="fact",
+            text="Alice fact",
+        ))
+        mem_repo.save(MemoryRecord(
+            id=shared_id,
+            tenant_id="bob",
+            memory_type="fact",
+            text="Bob fact",
+        ))
+
+        assert mem_repo.find_by_tenant("alice")[0].text == "Alice fact"
+        assert mem_repo.find_by_tenant("bob")[0].text == "Bob fact"
+
     def test_search_restricted_to_tenant(self, mem_repo):
         _save_memory(mem_repo, "alice", "I love hiking in the mountains")
         _save_memory(mem_repo, "bob", "I love hiking near the sea")

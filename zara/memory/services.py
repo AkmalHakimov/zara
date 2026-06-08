@@ -110,6 +110,21 @@ class MemoryService:
         )
         return [self._record_to_dict(r) for r in records]
 
+    def search_memories(
+        self,
+        tenant_id: str,
+        query: str,
+        *,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Return tenant-scoped memories relevant to a text query."""
+        validate_tenant_id(tenant_id)
+        try:
+            records = self._mem.search(tenant_id, query, limit=limit)
+        except Exception:
+            records = self._mem.find_by_tenant(tenant_id, limit=limit)
+        return [self._record_to_dict(r) for r in records]
+
     def graph(
         self,
         tenant_id: str,
@@ -286,12 +301,12 @@ class UserContextService:
             except Exception:
                 pass
         # Fallback: summarise from memories
-        records = self._mem._mem.find_by_tenant(
+        preferences = self._mem.list_memories(
             tenant_id, memory_type="preference", limit=5
         )
-        if not records:
+        if not preferences:
             return ""
-        prefs = "; ".join(r.text[:80] for r in records)
+        prefs = "; ".join(item["text"][:80] for item in preferences)
         return f"Preferences: {prefs}"
 
     @staticmethod
@@ -319,11 +334,7 @@ class UserContextService:
         query: str,
         token_budget: int,
     ) -> list[dict]:
-        try:
-            records = self._mem._mem.search(tenant_id, query, limit=20)
-        except Exception:
-            records = self._mem._mem.find_by_tenant(tenant_id, limit=10)
-        return [MemoryService._record_to_dict(r) for r in records]
+        return self._mem.search_memories(tenant_id, query, limit=20)
 
     @staticmethod
     def _summarise_recent(messages: list[dict], max_turns: int = 6) -> str:

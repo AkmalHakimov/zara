@@ -24,15 +24,25 @@ from zara.storage.base import (
     MemoryRecord,
     StyleProfile,
 )
-from zara.tenancy.models import validate_tenant_id
+from zara.tenancy.models import TenantRecord, validate_tenant_id
 
 
 _DDL = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
+CREATE TABLE IF NOT EXISTS tenants (
+    tenant_id          TEXT PRIMARY KEY,
+    external_provider TEXT NOT NULL,
+    external_id       TEXT NOT NULL,
+    display_name      TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    metadata          TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (external_provider, external_id)
+);
+
 CREATE TABLE IF NOT EXISTS memories (
-    id          TEXT    PRIMARY KEY,
+    id          TEXT    NOT NULL,
     tenant_id   TEXT    NOT NULL,
     memory_type TEXT    NOT NULL,
     text        TEXT    NOT NULL,
@@ -44,7 +54,8 @@ CREATE TABLE IF NOT EXISTS memories (
     links       TEXT    NOT NULL DEFAULT '[]',
     embedding   TEXT    NOT NULL DEFAULT '[]',
     created_at  TEXT    NOT NULL,
-    updated_at  TEXT    NOT NULL
+    updated_at  TEXT    NOT NULL,
+    PRIMARY KEY (tenant_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_tenant
@@ -87,26 +98,28 @@ CREATE TABLE IF NOT EXISTS style_profiles (
 );
 
 CREATE TABLE IF NOT EXISTS graph_nodes (
-    id          TEXT    PRIMARY KEY,
+    id          TEXT    NOT NULL,
     tenant_id   TEXT    NOT NULL,
     node_type   TEXT    NOT NULL,
     label       TEXT    NOT NULL,
     summary     TEXT    NOT NULL DEFAULT '',
     confidence  REAL    NOT NULL DEFAULT 1.0,
     created_at  TEXT    NOT NULL,
-    updated_at  TEXT    NOT NULL
+    updated_at  TEXT    NOT NULL,
+    PRIMARY KEY (tenant_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_graph_nodes_tenant
     ON graph_nodes (tenant_id);
 
 CREATE TABLE IF NOT EXISTS graph_edges (
-    id          TEXT    PRIMARY KEY,
+    id          TEXT    NOT NULL,
     tenant_id   TEXT    NOT NULL,
     source      TEXT    NOT NULL,
     target      TEXT    NOT NULL,
     edge_type   TEXT    NOT NULL DEFAULT 'related_to',
-    created_at  TEXT    NOT NULL
+    created_at  TEXT    NOT NULL,
+    PRIMARY KEY (tenant_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_graph_edges_tenant
@@ -125,6 +138,72 @@ def _parse_dt(s: str) -> datetime:
         return datetime.utcnow()
 
 
+class SQLiteTenantRepository:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def get(self, tenant_id: str) -> Optional[TenantRecord]:
+        validate_tenant_id(tenant_id)
+        row = self._conn.execute(
+            "SELECT * FROM tenants WHERE tenant_id = ?", (tenant_id,)
+        ).fetchone()
+        return self._row_to_record(row) if row else None
+
+    def find_by_external_identity(
+        self,
+        external_provider: str,
+        external_id: str,
+    ) -> Optional[TenantRecord]:
+        if not external_provider or not external_id:
+            raise ValueError("external_provider and external_id are required")
+        row = self._conn.execute(
+            """
+            SELECT * FROM tenants
+            WHERE external_provider = ? AND external_id = ?
+            """,
+            (external_provider, external_id),
+        ).fetchone()
+        return self._row_to_record(row) if row else None
+
+    def save(self, tenant: TenantRecord) -> TenantRecord:
+        validate_tenant_id(tenant.tenant_id)
+        if not tenant.external_provider or not tenant.external_id:
+            raise ValueError("external_provider and external_id are required")
+        self._conn.execute(
+            """
+            INSERT INTO tenants
+                (tenant_id, external_provider, external_id, display_name,
+                 created_at, metadata)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                display_name=excluded.display_name,
+                metadata=excluded.metadata
+            """,
+            (
+                tenant.tenant_id,
+                tenant.external_provider,
+                tenant.external_id,
+                tenant.display_name,
+                tenant.created_at.isoformat(),
+                json.dumps(tenant.metadata),
+            ),
+        )
+        self._conn.commit()
+        return tenant
+
+    @staticmethod
+    def _row_to_record(row: sqlite3.Row) -> TenantRecord:
+        data = dict(row)
+        return TenantRecord(
+            tenant_id=data["tenant_id"],
+            external_provider=data["external_provider"],
+            external_id=data["external_id"],
+            display_name=data["display_name"],
+            created_at=_parse_dt(data["created_at"]),
+            metadata=json.loads(data.get("metadata") or "{}"),
+        )
+
+
 class SQLiteMemoryRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
@@ -141,7 +220,7 @@ class SQLiteMemoryRepository:
                 (id, tenant_id, memory_type, text, original_text, source,
                  confidence, status, tags, links, embedding, created_at, updated_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
+            ON CONFLICT(tenant_id, id) DO UPDATE SET
                 text=excluded.text,
                 original_text=excluded.original_text,
                 confidence=excluded.confidence,
@@ -332,7 +411,7 @@ class SQLiteGraphRepository:
                 (id, tenant_id, node_type, label, summary, confidence,
                  created_at, updated_at)
             VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
+            ON CONFLICT(tenant_id, id) DO UPDATE SET
                 label=excluded.label,
                 summary=excluded.summary,
                 confidence=excluded.confidence,
@@ -360,7 +439,7 @@ class SQLiteGraphRepository:
             INSERT INTO graph_edges
                 (id, tenant_id, source, target, edge_type, created_at)
             VALUES (?,?,?,?,?,?)
-            ON CONFLICT(id) DO NOTHING
+            ON CONFLICT(tenant_id, id) DO NOTHING
             """,
             (
                 edge.id,

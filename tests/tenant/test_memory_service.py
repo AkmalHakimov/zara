@@ -15,6 +15,7 @@ from zara.storage.sqlite_adapter import (
 )
 from zara.memory.services import MemoryService, UserContextService
 from zara.intelligence.language import LanguageStyleService
+from zara.memory.factory import create_sqlite_memory_platform
 
 
 @pytest.fixture()
@@ -118,6 +119,36 @@ class TestMemoryService:
 
         assert all(m["type"] == "preference" for m in prefs)
         assert all(m["type"] == "task" for m in tasks)
+
+    def test_search_memories_is_tenant_scoped(self, memory_svc, repos):
+        mem, _, _ = repos
+        from zara.storage.base import MemoryRecord
+        mem.save(MemoryRecord(
+            tenant_id="alice", memory_type="fact", text="Alice likes hiking"
+        ))
+        mem.save(MemoryRecord(
+            tenant_id="bob", memory_type="fact", text="Bob likes hiking"
+        ))
+
+        results = memory_svc.search_memories("alice", "hiking")
+
+        assert results
+        assert {item["tenant_id"] for item in results} == {"alice"}
+
+
+class TestPublicFactory:
+    def test_factory_hides_repository_wiring_and_resolves_identity(self):
+        platform = create_sqlite_memory_platform()
+        try:
+            first = platform.tenants.resolve_or_create("telegram", "123")
+            second = platform.tenants.resolve_or_create("telegram", "123")
+            other = platform.tenants.resolve_or_create("telegram", "456")
+
+            assert first.tenant_id == second.tenant_id
+            assert first.tenant_id != other.tenant_id
+            assert platform.memory.list_memories(first.tenant_id) == []
+        finally:
+            platform.close()
 
 
 # ── UserContextService ────────────────────────────────────────────────────────

@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional, Protocol, runtime_checkable
 
+from zara.tenancy.models import TenantRecord
+
 
 # ── Domain types ─────────────────────────────────────────────────────────────
 
@@ -101,6 +103,19 @@ class GraphEdge:
 
 
 # ── Repository protocols ─────────────────────────────────────────────────────
+
+@runtime_checkable
+class TenantRepository(Protocol):
+    def get(self, tenant_id: str) -> Optional[TenantRecord]: ...
+
+    def find_by_external_identity(
+        self,
+        external_provider: str,
+        external_id: str,
+    ) -> Optional[TenantRecord]: ...
+
+    def save(self, tenant: TenantRecord) -> TenantRecord: ...
+
 
 @runtime_checkable
 class MemoryRepository(Protocol):

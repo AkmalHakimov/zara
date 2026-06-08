@@ -10,42 +10,57 @@ Multi-tenant memory and language intelligence for Zara.
 | `zara/storage/` | Repository protocols + SQLite/legacy adapters |
 | `zara/intelligence/` | Language detection, style accumulation |
 | `zara/memory/services.py` | `MemoryService`, `UserContextService` |
+| `zara/memory/factory.py` | Public local service composition factory |
 | `zara/retrieval/tenant_retriever.py` | Tenant-filtered retrieval wrapper |
 
 ## Quick start (local / tests)
 
 ```python
-from zara.storage.sqlite_adapter import make_sqlite_connection, SQLiteMemoryRepository, SQLiteStyleRepository, SQLiteGraphRepository
-from zara.intelligence.language import LanguageStyleService
-from zara.memory.services import MemoryService, UserContextService
+from zara.memory.factory import create_sqlite_memory_platform
 
-conn = make_sqlite_connection(":memory:")   # or a file path
-mem_repo   = SQLiteMemoryRepository(conn)
-style_repo = SQLiteStyleRepository(conn)
-graph_repo = SQLiteGraphRepository(conn)
-
-memory_svc = MemoryService(mem_repo, graph_repo)
-style_svc  = LanguageStyleService(style_repo)
-context_svc = UserContextService(memory_svc, style_svc)
+platform = create_sqlite_memory_platform(":memory:")  # or a file path
+tenant = platform.tenants.resolve_or_create(
+    "telegram",
+    "123456789",
+    display_name="Telegram User",
+)
 
 # Learn from an exchange
-memory_svc.learn_exchange(
-    tenant_id="user-123",
+platform.memory.learn_exchange(
+    tenant_id=tenant.tenant_id,
     user_message="I want to build a mobile app in Flutter",
     assistant_message="Great choice! Flutter is cross-platform.",
     source="telegram",
 )
 
 # Build context for next message
-ctx = context_svc.build_context(
-    tenant_id="user-123",
+ctx = platform.context.build_context(
+    tenant_id=tenant.tenant_id,
     message="What framework should I use?",
     recent_messages=[],
 )
 print(ctx["context_text"])
+platform.close()
 ```
 
 ## Public service contracts
+
+### TenantService
+
+```python
+class TenantService:
+    def resolve_or_create(
+        self,
+        external_provider: str,
+        external_id: str,
+        *,
+        display_name: str = "",
+        metadata: dict | None = None,
+    ) -> TenantRecord: ...
+```
+
+Call this only after Telegram identity validation. Pass `"telegram"` and the
+validated Telegram user ID. Never pass a tenant ID supplied by the client.
 
 ### MemoryService
 
@@ -66,6 +81,14 @@ class MemoryService:
         *,
         memory_type: str | None = None,
         limit: int = 100,
+    ) -> list[dict]: ...
+
+    def search_memories(
+        self,
+        tenant_id: str,
+        query: str,
+        *,
+        limit: int = 20,
     ) -> list[dict]: ...
 
     def graph(
@@ -150,7 +173,7 @@ Key differences from SQLite adapter:
 
 ## Tenant isolation guarantees
 
-1. Every SQL query filters by `tenant_id` in a `WHERE` clause.
+1. Every memory, style, and graph read/delete query filters by `tenant_id`.
 2. `validate_tenant_id()` raises `ValueError` before any query runs.
 3. Deletion operations are scoped to the tenant.
 4. The `LegacyVaultAdapter` only accepts `tenant_id="legacy"` and returns empty
@@ -170,34 +193,27 @@ Detection is pure-Python (no ML library) using:
 
 ## Integration instructions for Agent 2
 
-Agent 2 should depend on these three classes via dependency injection:
+Agent 2 should depend on these four classes via dependency injection:
+- `TenantService`
 - `MemoryService`
 - `UserContextService`
 - `LanguageStyleService`
 
 Do **not** import concrete storage adapters (`SQLiteMemoryRepository`, etc.)
-from Agent 2 code. Instead, construct the service objects in a shared
-`api/deps.py` or similar factory and inject them.
+from Agent 2 code. Use the public local factory in `api/deps.py`, then inject
+the returned services.
 
 Example integration in a FastAPI route:
 
 ```python
-from zara.storage.sqlite_adapter import make_sqlite_connection, SQLiteMemoryRepository, SQLiteStyleRepository, SQLiteGraphRepository
-from zara.intelligence.language import LanguageStyleService
-from zara.memory.services import MemoryService, UserContextService
+from zara.memory.factory import create_sqlite_memory_platform
 
-_conn = make_sqlite_connection("./zara-memory.db")
+platform = create_sqlite_memory_platform("./zara-memory.db")
 
-def get_memory_service() -> MemoryService:
-    return MemoryService(
-        SQLiteMemoryRepository(_conn),
-        SQLiteGraphRepository(_conn),
-    )
-
-def get_context_service() -> UserContextService:
-    mem = get_memory_service()
-    style = LanguageStyleService(SQLiteStyleRepository(_conn))
-    return UserContextService(mem, style)
+get_tenant_service = lambda: platform.tenants
+get_memory_service = lambda: platform.memory
+get_context_service = lambda: platform.context
+get_language_style_service = lambda: platform.language_style
 ```
 
 ## Running tests

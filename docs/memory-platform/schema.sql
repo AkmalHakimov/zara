@@ -7,10 +7,13 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;  -- for fuzzy text search
 -- ── Tenants ──────────────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS tenants (
-    tenant_id    TEXT        PRIMARY KEY,
-    display_name TEXT        NOT NULL DEFAULT '',
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    metadata     JSONB       NOT NULL DEFAULT '{}'
+    tenant_id          TEXT        PRIMARY KEY,
+    external_provider TEXT        NOT NULL,
+    external_id       TEXT        NOT NULL,
+    display_name      TEXT        NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    metadata          JSONB       NOT NULL DEFAULT '{}',
+    UNIQUE (external_provider, external_id)
 );
 
 -- ── Memories ──────────────────────────────────────────────────────────────────
