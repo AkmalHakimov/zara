@@ -7,8 +7,9 @@ from typing import Optional
 
 from fastapi import Header, HTTPException, status
 from zara.core.pipeline import get_pipeline, Pipeline
+from zara.memory.factory import MemoryPlatform, create_sqlite_memory_platform
 
-from bot.telegram_auth import validate_init_data, derive_tenant_id
+from bot.telegram_auth import validate_init_data
 from api.services.memory_protocol import (
     MemoryServiceProtocol,
     ContextServiceProtocol,
@@ -16,8 +17,8 @@ from api.services.memory_protocol import (
     FakeContextService,
 )
 
-_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-_USE_REAL_MEMORY = os.getenv("MEMORY_BACKEND", "fake").lower() == "real"
+def _use_fake_memory() -> bool:
+    return os.getenv("MEMORY_BACKEND", "sqlite").lower() == "fake"
 
 
 # ── Legacy pipeline dep (kept for existing routes) ────────────────────────────
@@ -29,53 +30,36 @@ def get_pipeline_dep() -> Pipeline:
 # ── Memory service factory ────────────────────────────────────────────────────
 
 @lru_cache(maxsize=1)
-def _build_real_memory_service() -> MemoryServiceProtocol:
-    """Build and cache the real MemoryService (requires Agent 1 packages)."""
-    try:
-        import sqlite3
-        from zara.storage.sqlite_adapter import (
-            make_sqlite_connection,
-            SQLiteMemoryRepository,
-            SQLiteGraphRepository,
-        )
-        from zara.memory.services import MemoryService
-
-        db_path = os.getenv("MEMORY_SQLITE_PATH", "./zara-memory.db")
-        conn = make_sqlite_connection(db_path)
-        return MemoryService(SQLiteMemoryRepository(conn), SQLiteGraphRepository(conn))
-    except ImportError:
-        return FakeMemoryService()
-
-
-@lru_cache(maxsize=1)
-def _build_real_context_service() -> ContextServiceProtocol:
-    try:
-        from zara.storage.sqlite_adapter import (
-            make_sqlite_connection,
-            SQLiteStyleRepository,
-        )
-        from zara.intelligence.language import LanguageStyleService
-        from zara.memory.services import UserContextService
-
-        db_path = os.getenv("MEMORY_SQLITE_PATH", "./zara-memory.db")
-        conn = make_sqlite_connection(db_path)
-        mem_svc = _build_real_memory_service()
-        style_svc = LanguageStyleService(SQLiteStyleRepository(conn))
-        return UserContextService(mem_svc, style_svc)
-    except ImportError:
-        return FakeContextService()
+def get_memory_platform() -> MemoryPlatform:
+    db_path = os.getenv("MEMORY_SQLITE_PATH", "./zara-memory.db")
+    return create_sqlite_memory_platform(db_path)
 
 
 def get_memory_service() -> MemoryServiceProtocol:
-    if _USE_REAL_MEMORY:
-        return _build_real_memory_service()
-    return FakeMemoryService()
+    return FakeMemoryService() if _use_fake_memory() else get_memory_platform().memory
 
 
 def get_context_service() -> ContextServiceProtocol:
-    if _USE_REAL_MEMORY:
-        return _build_real_context_service()
-    return FakeContextService()
+    return FakeContextService() if _use_fake_memory() else get_memory_platform().context
+
+
+def resolve_telegram_tenant(user_info: dict) -> str:
+    """Resolve a validated Telegram identity to the canonical tenant id."""
+    if _use_fake_memory():
+        return f"tg:{user_info['user_id']}"
+    display_name = " ".join(
+        part for part in (user_info.get("first_name"), user_info.get("last_name")) if part
+    )
+    tenant = get_memory_platform().tenants.resolve_or_create(
+        "telegram",
+        str(user_info["user_id"]),
+        display_name=display_name,
+        metadata={
+            "username": user_info.get("username", ""),
+            "language_code": user_info.get("language_code", ""),
+        },
+    )
+    return tenant.tenant_id
 
 
 # ── Telegram auth helpers ─────────────────────────────────────────────────────
@@ -86,23 +70,27 @@ def resolve_tenant_from_init_data(init_data: str) -> str:
 
     Raises HTTP 401 if validation fails so routes never see invalid identity.
     """
-    if not _BOT_TOKEN:
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if not bot_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Telegram bot not configured",
         )
     try:
-        user_info = validate_init_data(init_data, _BOT_TOKEN)
+        user_info = validate_init_data(init_data, bot_token)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid Telegram auth: {e}",
         ) from e
-    return derive_tenant_id(user_info["user_id"])
+    return resolve_telegram_tenant(user_info)
 
 
 def require_telegram_tenant(
-    x_telegram_init_data: Optional[str] = Header(default=None),
+    x_telegram_init_data: Optional[str] = Header(
+        default=None,
+        alias="X-Telegram-InitData",
+    ),
 ) -> str:
     """
     FastAPI dependency that extracts tenant_id from the X-Telegram-InitData header.

@@ -144,11 +144,20 @@ def _strip_html(html: str) -> str:
 
 def _fetch_url(url: str) -> str:
     """Fetch URL with safety checks and size limits."""
-    check_url_safe(url)
-    with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-        resp = client.get(url, headers={"User-Agent": "Zara-Research/1.0"})
-        raw = resp.content[:MAX_RESPONSE_BYTES]
-        return raw.decode("utf-8", errors="replace")
+    current = url
+    with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=False) as client:
+        for _ in range(5):
+            check_url_safe(current)
+            resp = client.get(current, headers={"User-Agent": "Zara-Research/1.0"})
+            if resp.is_redirect:
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                current = str(resp.url.join(location))
+                continue
+            raw = resp.content[:MAX_RESPONSE_BYTES]
+            return raw.decode("utf-8", errors="replace")
+    raise ValueError("Too many redirects")
 
 
 def _search_ddg(query: str) -> list[dict]:

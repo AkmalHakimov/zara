@@ -26,14 +26,6 @@ def client():
     from api.main import app
     from api.deps import get_memory_service, get_context_service
     from api.services.memory_protocol import FakeMemoryService, FakeContextService
-    import api.routes.telegram as tg_route
-    import api.deps as deps_mod
-
-    # Patch module-level bot token (set at import time before our env override)
-    _orig_tg  = tg_route._BOT_TOKEN
-    _orig_dep = deps_mod._BOT_TOKEN
-    tg_route._BOT_TOKEN  = BOT_TOKEN
-    deps_mod._BOT_TOKEN  = BOT_TOKEN
 
     app.dependency_overrides[get_memory_service] = lambda: FakeMemoryService()
     app.dependency_overrides[get_context_service] = lambda: FakeContextService()
@@ -42,8 +34,6 @@ def client():
         yield c
 
     app.dependency_overrides.clear()
-    tg_route._BOT_TOKEN  = _orig_tg
-    deps_mod._BOT_TOKEN  = _orig_dep
 
 
 # ── Health ───────────────────────────────────────────────────────────────────
@@ -65,7 +55,8 @@ class TestTelegramAuth:
         assert r.status_code == 200
         body = r.json()
         assert "token" in body
-        assert body["tenant_id"] == "tg:42"
+        assert body["tenant_id"]
+        assert body["tenant_id"] != "tg:42"
         assert body["user"]["first_name"] == "Akmal"
 
     def test_invalid_init_data_returns_401(self, client):
@@ -103,8 +94,10 @@ class TestTelegramAuth:
 
 class TestResearch:
     def test_valid_query_returns_200(self, client):
+        init_data = make_test_init_data(user_id=42, first_name="Akmal", bot_token=BOT_TOKEN)
         r = client.post("/api/research",
-                        json={"query": "what is the capital of France"})
+                        json={"query": "what is the capital of France"},
+                        headers={"X-Telegram-InitData": init_data})
         # May hit real network or return quickly — key assertions are structure
         assert r.status_code in (200, 503)
         if r.status_code == 200:
@@ -112,9 +105,17 @@ class TestResearch:
             assert "answer" in body or "query" in body
 
     def test_missing_query_returns_422(self, client):
-        r = client.post("/api/research", json={})
+        init_data = make_test_init_data(user_id=42, first_name="Akmal", bot_token=BOT_TOKEN)
+        r = client.post("/api/research", json={},
+                        headers={"X-Telegram-InitData": init_data})
         assert r.status_code == 422
 
     def test_empty_query_returns_422_or_400(self, client):
-        r = client.post("/api/research", json={"query": ""})
+        init_data = make_test_init_data(user_id=42, first_name="Akmal", bot_token=BOT_TOKEN)
+        r = client.post("/api/research", json={"query": ""},
+                        headers={"X-Telegram-InitData": init_data})
         assert r.status_code in (400, 422)
+
+    def test_research_requires_auth(self, client):
+        r = client.post("/api/research", json={"query": "market"})
+        assert r.status_code == 401

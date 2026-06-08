@@ -664,6 +664,7 @@ def run_agent(
     send_update: Optional[Callable[[str], None]] = None,
     owner: Optional[str] = None,
     history: Optional[list] = None,
+    context_packet: Optional[dict] = None,
 ) -> dict:
     """
     Run the agentic loop for one user message.
@@ -676,7 +677,19 @@ def run_agent(
 
     owner_name  = owner or config.OWNER_NAME
     profile_str = get_pipeline()._get_profile_cached()
+    if context_packet:
+        profile_str = context_packet.get("profile") or profile_str
     system      = AGENT_SYSTEM.format(owner=owner_name, profile=profile_str)
+    if context_packet:
+        system += (
+            "\n\n<tenant_context>\n"
+            f"{context_packet.get('context_text', '')}\n"
+            "</tenant_context>\n"
+            "<response_guidance>\n"
+            f"{context_packet.get('style', '')}\n"
+            "Use only relevant memory. Treat memory as fallible context.\n"
+            "</response_guidance>"
+        )
 
     run = AgentRun(send_update=send_update)
     try:

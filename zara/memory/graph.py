@@ -3,6 +3,7 @@ Local graph operations: wikilink resolution, backlink index, graph expansion.
 No external graph DB needed for MVP – operates on the vault file system.
 """
 from __future__ import annotations
+import os
 from pathlib import Path
 from typing import List, Optional, Set
 
@@ -20,11 +21,20 @@ def expand_graph(
     seed_paths: List[Path],
     depth: int = 1,
     max_nodes: int = 5,
+    base: Optional[Path] = None,
 ) -> List[VaultNote]:
     """
     Starting from seed_paths, follow [[wikilinks]] outward up to `depth` hops.
     Returns expanded notes (excluding seeds), capped at max_nodes.
     """
+    if base is None and seed_paths:
+        common_parent = Path(
+            os.path.commonpath([str(path.parent) for path in seed_paths])
+        )
+        base = common_parent.parent if common_parent.name in {
+            "people", "projects", "memories", "tasks", "decisions", "events"
+        } else common_parent
+
     visited: Set[str] = {str(p) for p in seed_paths}
     frontier: List[Path] = list(seed_paths)
     expanded: List[VaultNote] = []
@@ -43,7 +53,7 @@ def expand_graph(
             for link in note.links:
                 if len(expanded) >= max_nodes:
                     break
-                resolved = resolve_wikilink(link)
+                resolved = resolve_wikilink(link, base=base)
                 if resolved and str(resolved) not in visited:
                     visited.add(str(resolved))
                     next_frontier.append(resolved)

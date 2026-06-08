@@ -307,6 +307,24 @@ class SQLiteMemoryRepository:
         self._conn.commit()
         return cur.rowcount
 
+    def update_status(self, tenant_id: str, memory_id: str, status: str) -> bool:
+        validate_tenant_id(tenant_id)
+        cur = self._conn.execute(
+            "UPDATE memories SET status=?, updated_at=? WHERE tenant_id=? AND id=?",
+            (status, _now(), tenant_id, memory_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def delete(self, tenant_id: str, memory_id: str) -> bool:
+        validate_tenant_id(tenant_id)
+        cur = self._conn.execute(
+            "DELETE FROM memories WHERE tenant_id=? AND id=?",
+            (tenant_id, memory_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> MemoryRecord:
         d = dict(row)

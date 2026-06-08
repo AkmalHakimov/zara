@@ -5,9 +5,8 @@ validate_init_data() verifies the HMAC-SHA256 signature that Telegram
 attaches to Mini App launch data so the backend can trust the user identity
 without a separate password or token.
 
-derive_tenant_id() produces a stable internal tenant_id from a Telegram user_id.
-This is the single source of truth — the browser never supplies a tenant_id
-directly; it is always derived from validated Telegram identity.
+Production tenant resolution happens after validation through TenantService.
+derive_tenant_id() remains only for isolated compatibility tests.
 """
 from __future__ import annotations
 
@@ -45,8 +44,10 @@ def validate_init_data(init_data: str, bot_token: str) -> dict:
             age = int(time.time()) - int(auth_date)
             if age > 3600:
                 raise ValueError(f"init_data expired (age={age}s)")
+            if age < -60:
+                raise ValueError("init_data auth_date is in the future")
         except (ValueError, TypeError) as e:
-            if "expired" in str(e):
+            if "expired" in str(e) or "future" in str(e):
                 raise
             raise ValueError(f"invalid auth_date: {auth_date}") from e
 
@@ -98,7 +99,7 @@ def validate_init_data(init_data: str, bot_token: str) -> dict:
 
 
 def derive_tenant_id(telegram_user_id: int) -> str:
-    """Map a Telegram user_id to a stable internal tenant_id."""
+    """Legacy deterministic identifier used only by isolated tests/fakes."""
     return f"tg:{telegram_user_id}"
 
 

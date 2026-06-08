@@ -125,6 +125,16 @@ class MemoryService:
             records = self._mem.find_by_tenant(tenant_id, limit=limit)
         return [self._record_to_dict(r) for r in records]
 
+    def update_memory_status(self, tenant_id: str, memory_id: str, status: str) -> bool:
+        validate_tenant_id(tenant_id)
+        if status not in {"approved", "pending", "rejected"}:
+            raise ValueError("invalid memory status")
+        return self._mem.update_status(tenant_id, memory_id, status)
+
+    def delete_memory(self, tenant_id: str, memory_id: str) -> bool:
+        validate_tenant_id(tenant_id)
+        return self._mem.delete(tenant_id, memory_id)
+
     def graph(
         self,
         tenant_id: str,
@@ -181,7 +191,7 @@ class MemoryService:
         self._mem.save(record)
 
         # Mirror as a graph node if the item represents a named entity
-        node_types = {"person", "project", "task", "decision", "event"}
+        node_types = {"person", "project", "preference", "task", "decision", "event", "fact"}
         if category in node_types:
             node = GraphNode(
                 id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant_id}::{text}")),
@@ -192,6 +202,23 @@ class MemoryService:
                 confidence=confidence,
             )
             self._graph.upsert_node(node)
+            for link in record.links:
+                target_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant_id}::{link}"))
+                self._graph.upsert_node(GraphNode(
+                    id=target_id,
+                    tenant_id=tenant_id,
+                    node_type="fact",
+                    label=link[:100],
+                    summary=link[:200],
+                    confidence=confidence,
+                ))
+                self._graph.upsert_edge(GraphEdge(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{node.id}::{target_id}")),
+                    tenant_id=tenant_id,
+                    source=node.id,
+                    target=target_id,
+                    edge_type="related_to",
+                ))
 
     @staticmethod
     def _record_to_dict(r: MemoryRecord) -> dict[str, Any]:

@@ -1,22 +1,25 @@
 """FastAPI application entry point."""
 from __future__ import annotations
 from contextlib import asynccontextmanager
+import os
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import chat, memories, graph, search, profile, tools, audit, ingest
 from api.routes import telegram as telegram_routes
 from api.routes import research as research_routes
-from zara.memory.vault import init_vault
-from zara.core.pipeline import get_pipeline
+from api.deps import get_memory_platform, require_telegram_tenant
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_vault()
-    pipeline = get_pipeline()
-    pipeline._ensure_retrieval()
+    get_memory_platform()
+    if os.getenv("LEGACY_API_ENABLED", "false").lower() == "true":
+        from zara.memory.vault import init_vault
+        from zara.core.pipeline import get_pipeline
+        init_vault()
+        get_pipeline()._ensure_retrieval()
     yield
 
 
@@ -49,9 +52,10 @@ app.include_router(memories.router, prefix="/api")
 app.include_router(graph.router,    prefix="/api")
 app.include_router(search.router,   prefix="/api")
 app.include_router(profile.router,  prefix="/api")
-app.include_router(tools.router,    prefix="/api")
-app.include_router(audit.router,    prefix="/api")
-app.include_router(ingest.router,   prefix="/api")
+if os.getenv("LEGACY_API_ENABLED", "false").lower() == "true":
+    app.include_router(tools.router,  prefix="/api")
+    app.include_router(audit.router,  prefix="/api")
+    app.include_router(ingest.router, prefix="/api")
 
 # ── New Telegram product routes ───────────────────────────────────────────────
 app.include_router(telegram_routes.router, prefix="/api")
@@ -64,7 +68,7 @@ async def health():
 
 
 @app.get("/api/me")
-async def me():
+async def me(tenant_id: str = Depends(require_telegram_tenant)):
     """
     Return authenticated user profile.
 
@@ -72,5 +76,4 @@ async def me():
     With Telegram auth, pass X-Telegram-InitData header and the tenant_id
     is derived from validated identity.
     """
-    from zara import config
-    return {"owner": config.OWNER_NAME, "tenant_id": "legacy"}
+    return {"tenant_id": tenant_id}

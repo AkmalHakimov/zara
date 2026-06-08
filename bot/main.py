@@ -1,7 +1,7 @@
 """
 Zara Telegram bot — multi-tenant agent interface.
 
-Every user is mapped to a stable internal tenant_id (tg:<user_id>).
+Every validated Telegram user is mapped to a stable opaque tenant_id.
 Messages from the same tenant are processed sequentially; different tenants
 run concurrently.  Conversation history is persisted in SQLite between
 restarts.
@@ -11,11 +11,8 @@ Run: python -m bot.main
 from __future__ import annotations
 import asyncio
 import io
-import json
 import logging
 import os
-import base64
-from pathlib import Path
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -30,12 +27,16 @@ from telegram.ext import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from zara import config
 from zara.core.agent import run_agent, execute_confirmed
-from zara.memory.vault import init_vault, list_note_paths
+from zara.memory.vault import init_vault
 
-from bot.telegram_auth import derive_tenant_id
-from bot.sessions import acquire_turn, InMemorySessionStore, get_session_store
+from api.deps import (
+    get_context_service,
+    get_memory_platform,
+    get_memory_service,
+    resolve_telegram_tenant,
+)
+from bot.sessions import acquire_turn, get_session_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [bot] %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -127,41 +128,30 @@ def _lang(update: Update) -> str:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _encode_path(path: Path) -> str:
-    return base64.urlsafe_b64encode(str(path).encode()).decode()
+def _telegram_identity(update: Update) -> dict:
+    user = update.effective_user
+    return {
+        "user_id": user.id,
+        "first_name": user.first_name or "",
+        "last_name": user.last_name or "",
+        "username": user.username or "",
+        "language_code": user.language_code or "",
+    }
 
 
-def _decode_path(s: str) -> Path:
-    return Path(base64.urlsafe_b64decode(s.encode()).decode())
+def _tenant_id(update: Update) -> str:
+    return resolve_telegram_tenant(_telegram_identity(update))
 
 
-def _get_pending_memories(limit: int = 5) -> list[dict]:
-    import frontmatter as fm_lib
-    results = []
-    paths = list_note_paths(config.MEMORIES_DIR)
-    paths = sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in paths:
-        try:
-            post = fm_lib.loads(p.read_text(encoding="utf-8"))
-            if post.metadata.get("status") == "pending":
-                results.append({
-                    "path":       p,
-                    "path_id":    _encode_path(p),
-                    "title":      post.metadata.get("title", p.stem)[:80],
-                    "type":       post.metadata.get("type", "note"),
-                    "confidence": post.metadata.get("confidence", 1.0),
-                })
-        except Exception:
-            pass
-        if len(results) >= limit:
-            break
-    return results
+def _get_pending_memories(tenant_id: str, limit: int = 5) -> list[dict]:
+    memories = get_memory_service().list_memories(tenant_id, limit=limit * 4)
+    return [m for m in memories if m.get("status") == "pending"][:limit]
 
 
-def _store_pending(payload: dict) -> str:
+def _store_pending(payload: dict, tenant_id: str) -> str:
     import uuid
     key = uuid.uuid4().hex[:10]
-    _PENDING[key] = payload
+    _PENDING[key] = {"tenant_id": tenant_id, "payload": payload}
     return key
 
 
@@ -186,27 +176,23 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user_id = update.effective_user.id
-    tenant_id = derive_tenant_id(user_id)
+    tenant_id = _tenant_id(update)
     _sessions.clear(tenant_id)
     await update.message.reply_text(_t(_lang(update), "reset_done"))
 
 
 async def cmd_memories(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = _lang(update)
-    pending = _get_pending_memories(limit=5)
+    tenant_id = _tenant_id(update)
+    pending = _get_pending_memories(tenant_id, limit=5)
     if not pending:
         await update.message.reply_text(_t(lang, "no_pending"))
         return
     await update.message.reply_text(_t(lang, "pending_count", n=len(pending)))
     for m in pending:
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ approve", callback_data=f"mem_approve:{m['path_id']}"),
-            InlineKeyboardButton("❌ reject",  callback_data=f"mem_reject:{m['path_id']}"),
-        ]])
         conf = int(m["confidence"] * 100)
         await update.message.reply_text(
-            f"[{m['type'].upper()}] {conf}%\n{m['title']}", reply_markup=kb,
+            f"[{m['type'].upper()}] {conf}%\n{m['text'][:300]}",
         )
 
 
@@ -219,47 +205,27 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     action, payload_key = data.split(":", 1)
+    tenant_id = _tenant_id(update)
 
     if action == "confirm":
-        payload = _PENDING.pop(payload_key, None)
-        if not payload:
+        pending = _PENDING.pop(payload_key, None)
+        if not pending or pending["tenant_id"] != tenant_id:
             await query.edit_message_text(_t(lang, "action_expired"))
             return
         await query.edit_message_text(_t(lang, "executing"))
         try:
-            result = await run_in_threadpool(execute_confirmed, payload)
+            result = await run_in_threadpool(execute_confirmed, pending["payload"])
             await query.edit_message_text(result)
         except Exception as e:
             await query.edit_message_text(_t(lang, "error", e=e))
         return
 
     if action == "cancel":
-        _PENDING.pop(payload_key, None)
+        pending = _PENDING.get(payload_key)
+        if pending and pending["tenant_id"] == tenant_id:
+            _PENDING.pop(payload_key, None)
         await query.edit_message_text(_t(lang, "cancelled"))
         return
-
-    try:
-        path = _decode_path(payload_key)
-    except Exception:
-        await query.edit_message_text("error: bad path")
-        return
-
-    if not path.exists():
-        await query.edit_message_text("memory no longer exists")
-        return
-
-    import frontmatter as fm_lib
-    post  = fm_lib.loads(path.read_text(encoding="utf-8"))
-    title = post.metadata.get("title", "")[:60]
-
-    if action == "mem_approve":
-        post.metadata["status"] = "approved"
-        path.write_text(fm_lib.dumps(post), encoding="utf-8")
-        await query.edit_message_text(_t(lang, "approved", title=title))
-    elif action == "mem_reject":
-        post.metadata["status"] = "rejected"
-        path.write_text(fm_lib.dumps(post), encoding="utf-8")
-        await query.edit_message_text(_t(lang, "rejected", title=title))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -267,8 +233,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not text:
         return
 
-    user_id   = update.effective_user.id
-    tenant_id = derive_tenant_id(user_id)
+    tenant_id = _tenant_id(update)
     lang      = _lang(update)
 
     await update.message.chat.send_action("typing")
@@ -292,10 +257,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # Serialize turns per tenant; different tenants run concurrently
     async with acquire_turn(tenant_id):
         history = _sessions.get_history(tenant_id)
+        context_packet = await run_in_threadpool(
+            get_context_service().build_context,
+            tenant_id,
+            text,
+            history,
+            4000,
+        )
 
         try:
             result = await run_in_threadpool(
-                run_agent, text, send_update_sync, None, history
+                run_agent, text, send_update_sync, None, history, context_packet
             )
         except Exception as e:
             await thinking.delete()
@@ -307,7 +279,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         if result.get("confirmation_required"):
             summary = result["summary"]
-            key     = _store_pending(result["payload"])
+            key     = _store_pending(result["payload"], tenant_id)
             kb = InlineKeyboardMarkup([[
                 InlineKeyboardButton("✅ yes, do it", callback_data=f"confirm:{key}"),
                 InlineKeyboardButton("❌ cancel",     callback_data=f"cancel:{key}"),
@@ -360,12 +332,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def _learn(tenant_id: str, user_msg: str, zara_response: str) -> None:
     try:
         loop = asyncio.get_event_loop()
-        from zara.core.learn import learn_from_exchange
+        platform = get_memory_platform()
+        await loop.run_in_executor(None, platform.language_style.observe_message, tenant_id, user_msg)
         await loop.run_in_executor(
-            None, learn_from_exchange, user_msg, zara_response, "telegram",
+            None,
+            platform.memory.learn_exchange,
+            tenant_id,
+            user_msg,
+            zara_response,
+            "telegram",
         )
     except Exception:
-        pass
+        log.exception("tenant learning failed for %s", tenant_id)
 
 
 def _split(text: str, limit: int) -> list[str]:

@@ -67,6 +67,11 @@ class TestValidateInitData:
         with pytest.raises(ValueError, match="expired"):
             validate_init_data(old, BOT_TOKEN)
 
+    def test_future_timestamp_raises(self):
+        future = self._make(offset_seconds=61)
+        with pytest.raises(ValueError, match="future"):
+            validate_init_data(future, BOT_TOKEN)
+
     def test_tampered_hash_raises(self):
         init_data = self._make()
         # Replace the hash value with garbage
@@ -147,17 +152,19 @@ class TestCrossTenantIsolation:
     def client_pair(self):
         from fastapi.testclient import TestClient
         from api.main import app
-        from api.deps import get_memory_service
+        from api.deps import get_memory_service, resolve_telegram_tenant
         from api.services.memory_protocol import FakeMemoryService
 
         fake_svc = FakeMemoryService()
+        tenant_a = resolve_telegram_tenant({"user_id": 100, "first_name": "U"})
+        tenant_b = resolve_telegram_tenant({"user_id": 200, "first_name": "U"})
         # Seed tenant A's graph
-        fake_svc._graphs["tg:100"] = {
+        fake_svc._graphs[tenant_a] = {
             "nodes": [{"id": "n1", "type": "person", "label": "Alice", "confidence": 1.0}],
             "edges": [],
         }
         # Seed tenant B's graph (different data)
-        fake_svc._graphs["tg:200"] = {
+        fake_svc._graphs[tenant_b] = {
             "nodes": [{"id": "n2", "type": "project", "label": "BobProject", "confidence": 0.9}],
             "edges": [],
         }

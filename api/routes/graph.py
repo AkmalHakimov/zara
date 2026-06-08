@@ -14,6 +14,7 @@ Graph shape matches Agent 1's contract:
 from __future__ import annotations
 import base64
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -59,6 +60,8 @@ def _dagre_layout(G: nx.DiGraph) -> Dict[str, Dict[str, float]]:
 
 @router.get("/graph")
 async def get_graph():
+    if os.getenv("LEGACY_API_ENABLED", "false").lower() != "true":
+        raise HTTPException(status_code=404, detail="Legacy graph disabled")
     G = nx.DiGraph()
     node_meta: Dict[str, dict] = {}
 
@@ -141,6 +144,8 @@ async def get_mini_app_graph(
 
 @router.get("/notes/{id}")
 async def get_note(id: str):
+    if os.getenv("LEGACY_API_ENABLED", "false").lower() != "true":
+        raise HTTPException(status_code=404, detail="Legacy notes disabled")
     try:
         path = Path(base64.urlsafe_b64decode(id.encode()).decode())
     except Exception:

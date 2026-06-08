@@ -38,6 +38,10 @@ class MemoryServiceProtocol(Protocol):
         limit: int = 300,
     ) -> dict: ...
 
+    def search_memories(self, tenant_id: str, query: str, *, limit: int = 20) -> list[dict]: ...
+    def update_memory_status(self, tenant_id: str, memory_id: str, status: str) -> bool: ...
+    def delete_memory(self, tenant_id: str, memory_id: str) -> bool: ...
+
 
 @runtime_checkable
 class ContextServiceProtocol(Protocol):
@@ -100,6 +104,29 @@ class FakeMemoryService:
     def graph(self, tenant_id: str, *, limit: int = 300) -> dict:
         self._require(tenant_id)
         return self._graphs.get(tenant_id, {"nodes": [], "edges": []})
+
+    def search_memories(self, tenant_id: str, query: str, *, limit: int = 20) -> list[dict]:
+        self._require(tenant_id)
+        query_lower = query.lower()
+        return [
+            item for item in self._store.get(tenant_id, [])
+            if query_lower in item.get("text", "").lower()
+        ][:limit]
+
+    def update_memory_status(self, tenant_id: str, memory_id: str, status: str) -> bool:
+        self._require(tenant_id)
+        for item in self._store.get(tenant_id, []):
+            if item["id"] == memory_id:
+                item["status"] = status
+                return True
+        return False
+
+    def delete_memory(self, tenant_id: str, memory_id: str) -> bool:
+        self._require(tenant_id)
+        items = self._store.get(tenant_id, [])
+        remaining = [item for item in items if item["id"] != memory_id]
+        self._store[tenant_id] = remaining
+        return len(remaining) != len(items)
 
     def _add_graph_node(self, tenant_id: str, node: dict) -> None:
         g = self._graphs.setdefault(tenant_id, {"nodes": [], "edges": []})

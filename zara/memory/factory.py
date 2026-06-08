@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,9 +35,14 @@ def create_sqlite_memory_platform(
 ) -> MemoryPlatform:
     """Create the complete local service graph without exposing repositories."""
     connection = make_sqlite_connection(path)
+    extractor = None
+    if os.getenv("OPENAI_API_KEY") or os.getenv("ANTHROPIC_API_KEY"):
+        from zara.memory.extractor import LLMMemoryExtractor
+        extractor = LLMMemoryExtractor()
     memory = MemoryService(
         SQLiteMemoryRepository(connection),
         SQLiteGraphRepository(connection),
+        extractor=extractor,
     )
     language_style = LanguageStyleService(SQLiteStyleRepository(connection))
     return MemoryPlatform(

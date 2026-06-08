@@ -2,8 +2,9 @@
 POST /api/telegram/auth — Telegram Mini App authentication endpoint.
 
 The client sends the raw initData string from window.Telegram.WebApp.initData.
-The server validates the HMAC signature and returns a session token mapping to
-the authenticated internal tenant_id.
+The server validates the HMAC signature and returns the authenticated internal
+tenant_id. A short-lived token is also returned for future non-Telegram clients;
+current Mini App API calls continue to validate initData on every request.
 
 The tenant_id is NEVER accepted from the request body or query string.
 It is always derived from validated Telegram identity.
@@ -17,11 +18,10 @@ import time
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
-from bot.telegram_auth import validate_init_data, derive_tenant_id
+from bot.telegram_auth import validate_init_data
+from api.deps import resolve_telegram_tenant
 
 router = APIRouter()
-
-_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 
 # Lightweight in-process token store.
 # Production: replace with Redis / signed JWT to survive restarts.
@@ -45,23 +45,24 @@ async def telegram_auth(req: TelegramAuthRequest):
     """
     Validate Telegram initData and issue a session token.
 
-    The response tenant_id is informational only — routes use the token to
-    resolve the tenant server-side and never trust a client-supplied tenant_id.
+    Product routes validate Telegram initData independently and never trust a
+    client-supplied tenant_id.
     """
-    if not _BOT_TOKEN:
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if not bot_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Telegram bot not configured on this server",
         )
     try:
-        user_info = validate_init_data(req.init_data, _BOT_TOKEN)
+        user_info = validate_init_data(req.init_data, bot_token)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(e),
         ) from e
 
-    tenant_id = derive_tenant_id(user_info["user_id"])
+    tenant_id = resolve_telegram_tenant(user_info)
     token = secrets.token_urlsafe(32)
     expires_at = int(time.time()) + _TOKEN_TTL
     _token_store[token] = {

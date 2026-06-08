@@ -2,11 +2,12 @@
 from __future__ import annotations
 import logging
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from api.services.research import research, check_url_safe, ResearchResult
+from api.deps import require_telegram_tenant
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -14,7 +15,6 @@ router = APIRouter()
 
 class ResearchRequest(BaseModel):
     query: str
-    tenant_id: str = ""   # informational only; real auth comes from headers in Mini App
 
 
 class ResearchResponse(BaseModel):
@@ -25,7 +25,10 @@ class ResearchResponse(BaseModel):
 
 
 @router.post("/research", response_model=ResearchResponse)
-async def do_research(req: ResearchRequest):
+async def do_research(
+    req: ResearchRequest,
+    _tenant_id: str = Depends(require_telegram_tenant),
+):
     if not req.query or not req.query.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
