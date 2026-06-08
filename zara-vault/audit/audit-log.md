@@ -78,3 +78,11 @@ r
 ## [2026-06-04 01:14:08 UTC] imessage_read → conversation [read-only]
 - **status**: ✓ success
 - **result**: 20 messages
+
+## [2026-06-08 07:02:45 UTC] weather → current [read-only]
+- **status**: ✓ success
+- **params**: `{'location': 'Tashkent'}`
+- **result**: **Tashkent** — overcast
+now: 34°C / 94°F  |  wind: 7 km/h
+today: ↑36°C / 96°F  ↓22°C / 72°F
+sunrise:
