@@ -26,6 +26,16 @@ _ENABLED_DEFAULT = os.getenv("WEB_SEARCH_ENABLED", "true").lower() != "false"
 
 # ── Backends ──────────────────────────────────────────────────────────────────
 
+def _safe_url(url: str) -> bool:
+    """Return False if the URL targets a private/loopback address."""
+    try:
+        from api.services.research import check_url_safe
+        check_url_safe(url)
+        return True
+    except Exception:
+        return False
+
+
 def _search_serper(query: str, n: int = 5) -> list[dict]:
     """Serper Google Search API — $0.001 / query, excellent results."""
     r = httpx.post(
