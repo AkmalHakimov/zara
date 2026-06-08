@@ -36,6 +36,11 @@ export interface ChatResponse {
   memory_candidates: MemoryCandidate[]
   memories_extracted: number
   pending_review: boolean
+  // Tool confirmation
+  requires_confirmation?: boolean
+  action_id?: string
+  action_summary?: string
+  tool_name?: string
 }
 
 export interface Memory {
@@ -89,7 +94,11 @@ export interface Tool {
   name: string
   description: string
   access_level: string
+  configured: boolean
+  setup_hint: string
   enabled: boolean
+  last_used: number | null
+  last_used_ago: string | null
 }
 
 // ── Endpoints ───────────────────────────────────────────────────────────────
@@ -146,6 +155,12 @@ export const api = {
 
   disableTool: (name: string) =>
     request<{ ok: boolean }>(`/tools/${name}/disable`, { method: 'POST' }),
+
+  confirmAction: (action_id: string) =>
+    request<{ ok: boolean; answer: string; tool_name: string }>(
+      `/tools/confirm/${action_id}`,
+      { method: 'POST' }
+    ),
 
   audit: (lines = 100) => request<{ log: string }>(`/audit?lines=${lines}`),
 

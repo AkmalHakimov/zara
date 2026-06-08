@@ -1,17 +1,16 @@
 """
-Zara Telegram bot.
+Zara Telegram bot — real agent interface.
 
-Commands:
-  /start              – greeting
-  /search <query>     – hybrid search results
-  /memories           – list pending memories with approve/reject buttons
+Any message → agent runs (browser, search, weather, Gmail, Calendar, memory)
+              → sends answer + screenshots
+Write actions (calendar create, email send) → confirmation inline buttons
 
-Any other text → pipeline.process_text() + pipeline.ask() → reply
-
-Run with:
-    python -m bot.main
+Run: python -m bot.main
 """
 from __future__ import annotations
+import asyncio
+import io
+import json
 import logging
 import os
 import base64
@@ -20,34 +19,31 @@ from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv()
 
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
 from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    CallbackQueryHandler,
-    ContextTypes,
-    filters,
+    Application, CommandHandler, MessageHandler,
+    CallbackQueryHandler, ContextTypes, filters,
 )
+from starlette.concurrency import run_in_threadpool
 
-from zara.core.pipeline import get_pipeline
-from zara.memory.vault import init_vault, list_note_paths, read_note
 from zara import config
+from zara.core.agent import run_agent, execute_confirmed
+from zara.memory.vault import init_vault, list_note_paths
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [bot] %(levelname)s %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [bot] %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 
+# ── In-memory pending confirmations {callback_data_key: payload} ──────────────
+_PENDING: dict[str, dict] = {}
 
-# ── Helpers ────────────────────────────────────────────────────────────────
+# ── Per-user conversation history {user_id: [{"role": ..., "content": ...}]} ──
+_HISTORY: dict[int, list] = {}
+_HISTORY_MAX = 20  # max messages to keep per user (10 exchanges)
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _encode_path(path: Path) -> str:
     return base64.urlsafe_b64encode(str(path).encode()).decode()
@@ -58,22 +54,19 @@ def _decode_path(s: str) -> Path:
 
 
 def _get_pending_memories(limit: int = 5) -> list[dict]:
-    """Return up to `limit` pending memory notes."""
     import frontmatter as fm_lib
-
     results = []
     paths = list_note_paths(config.MEMORIES_DIR)
     paths = sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
     for p in paths:
         try:
-            raw = p.read_text(encoding="utf-8")
-            post = fm_lib.loads(raw)
+            post = fm_lib.loads(p.read_text(encoding="utf-8"))
             if post.metadata.get("status") == "pending":
                 results.append({
-                    "path": p,
-                    "path_id": _encode_path(p),
-                    "title": post.metadata.get("title", p.stem)[:80],
-                    "type": post.metadata.get("type", "note"),
+                    "path":       p,
+                    "path_id":    _encode_path(p),
+                    "title":      post.metadata.get("title", p.stem)[:80],
+                    "type":       post.metadata.get("type", "note"),
                     "confidence": post.metadata.get("confidence", 1.0),
                 })
         except Exception:
@@ -83,141 +76,233 @@ def _get_pending_memories(limit: int = 5) -> list[dict]:
     return results
 
 
-# ── Handlers ───────────────────────────────────────────────────────────────
+def _store_pending(payload: dict) -> str:
+    """Store a confirmation payload, return a short key."""
+    import uuid
+    key = uuid.uuid4().hex[:10]
+    _PENDING[key] = payload
+    return key
+
+
+# ── Handlers ──────────────────────────────────────────────────────────────────
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    name = config.OWNER_NAME
     await update.message.reply_text(
-        f"Hi {name}! I'm Zara, your personal memory agent.\n\n"
-        "Send me anything — a thought, a task, a decision — and I'll remember it.\n"
-        "Use /search <query> to find memories, or /memories to review pending extractions."
+        f"hey. i'm zara.\n\n"
+        "think of me as that friend who actually remembers everything and gets shit done.\n\n"
+        "gmail, calendar, imessage, web, your notes — i've got it all. just talk."
     )
 
 
-async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = " ".join(context.args or [])
-    if not query:
-        await update.message.reply_text("Usage: /search <your query>")
-        return
-
-    await update.message.reply_text(f"Searching for: {query}…")
-    pipeline = get_pipeline()
-    results = pipeline.search(query, top_k=5)
-
-    if not results:
-        await update.message.reply_text("No results found.")
-        return
-
-    lines = []
-    for i, r in enumerate(results, 1):
-        title = r.get("note_title", "Untitled")
-        score = r.get("score", 0.0)
-        snippet = r.get("content", "")[:120].replace("\n", " ")
-        lines.append(f"{i}. *{title}* (score={score:.2f})\n{snippet}")
-
-    await update.message.reply_text("\n\n".join(lines), parse_mode="Markdown")
+async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    _HISTORY.pop(user_id, None)
+    await update.message.reply_text("conversation history cleared.")
 
 
 async def cmd_memories(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pending = _get_pending_memories(limit=5)
     if not pending:
-        await update.message.reply_text("No pending memories to review.")
+        await update.message.reply_text("no pending memories.")
         return
-
-    await update.message.reply_text(f"📋 {len(pending)} pending memories:")
-
+    await update.message.reply_text(f"{len(pending)} pending memories:")
     for m in pending:
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ Approve", callback_data=f"approve:{m['path_id']}"),
-                InlineKeyboardButton("❌ Reject",  callback_data=f"reject:{m['path_id']}"),
-            ]
-        ])
-        conf_pct = int(m["confidence"] * 100)
-        text = (
-            f"*[{m['type'].upper()}]* ({conf_pct}% confidence)\n"
-            f"{m['title']}"
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ approve", callback_data=f"mem_approve:{m['path_id']}"),
+            InlineKeyboardButton("❌ reject",  callback_data=f"mem_reject:{m['path_id']}"),
+        ]])
+        conf = int(m["confidence"] * 100)
+        await update.message.reply_text(
+            f"[{m['type'].upper()}] {conf}%\n{m['title']}", reply_markup=kb,
         )
-        await update.message.reply_text(text, reply_markup=keyboard, parse_mode="Markdown")
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
-
     data = query.data or ""
     if ":" not in data:
         return
 
-    action, path_id = data.split(":", 1)
+    action, payload_key = data.split(":", 1)
+
+    # ── Write-action confirmation ─────────────────────────────────────────────
+    if action == "confirm":
+        payload = _PENDING.pop(payload_key, None)
+        if not payload:
+            await query.edit_message_text("⚠️ action expired. please repeat your request.")
+            return
+        await query.edit_message_text("executing…")
+        try:
+            result = await run_in_threadpool(execute_confirmed, payload)
+            await query.edit_message_text(result)
+        except Exception as e:
+            await query.edit_message_text(f"❌ failed: {e}")
+        return
+
+    if action == "cancel":
+        _PENDING.pop(payload_key, None)
+        await query.edit_message_text("cancelled.")
+        return
+
+    # ── Memory approve/reject ─────────────────────────────────────────────────
     try:
-        path = _decode_path(path_id)
+        path = _decode_path(payload_key)
     except Exception:
-        await query.edit_message_text("Error: could not decode memory path.")
+        await query.edit_message_text("error: bad path")
         return
 
     if not path.exists():
-        await query.edit_message_text("Memory file no longer exists.")
+        await query.edit_message_text("memory no longer exists")
         return
 
     import frontmatter as fm_lib
-    raw = path.read_text(encoding="utf-8")
-    post = fm_lib.loads(raw)
+    post  = fm_lib.loads(path.read_text(encoding="utf-8"))
+    title = post.metadata.get("title", "")[:60]
 
-    if action == "approve":
+    if action == "mem_approve":
         post.metadata["status"] = "approved"
         path.write_text(fm_lib.dumps(post), encoding="utf-8")
-        await query.edit_message_text(f"✅ Approved: {post.metadata.get('title','')[:60]}")
-    elif action == "reject":
+        await query.edit_message_text(f"✅ approved: {title}")
+    elif action == "mem_reject":
         post.metadata["status"] = "rejected"
         path.write_text(fm_lib.dumps(post), encoding="utf-8")
-        await query.edit_message_text(f"❌ Rejected: {post.metadata.get('title','')[:60]}")
+        await query.edit_message_text(f"❌ rejected: {title}")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = update.message.text or ""
-    if not text.strip():
+    text = (update.message.text or "").strip()
+    if not text:
         return
 
-    # Show typing indicator
     await update.message.chat.send_action("typing")
+    thinking = await update.message.reply_text("on it…")
 
-    pipeline = get_pipeline()
+    loop = asyncio.get_event_loop()
 
-    # Ingest
-    result = pipeline.process_text(text, source="telegram")
-    notes_saved = result.get("notes_saved", 0)
+    async def send_update_async(msg: str):
+        try:
+            await update.message.reply_text(f"⏳ {msg}")
+        except Exception:
+            pass
 
-    # Answer
+    def send_update_sync(msg: str):
+        future = asyncio.run_coroutine_threadsafe(send_update_async(msg), loop)
+        try:
+            future.result(timeout=8)
+        except Exception:
+            pass
+
+    user_id = update.effective_user.id
+    history = _HISTORY.get(user_id, [])
+
     try:
-        answer = pipeline.ask(text)
+        result = await run_in_threadpool(run_agent, text, send_update_sync, None, history)
     except Exception as e:
-        answer = f"(Zara could not answer: {e})"
+        await thinking.delete()
+        await update.message.reply_text(f"error: {e}")
+        log.exception("agent error")
+        return
 
-    reply = answer
-    if notes_saved > 0:
-        reply += f"\n\n_[{notes_saved} memory note(s) saved]_"
+    await thinking.delete()
 
-    await update.message.reply_text(reply, parse_mode="Markdown")
+    # ── Write action needs confirmation ───────────────────────────────────────
+    if result.get("confirmation_required"):
+        summary = result["summary"]
+        key     = _store_pending(result["payload"])
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ yes, do it", callback_data=f"confirm:{key}"),
+            InlineKeyboardButton("❌ cancel",     callback_data=f"cancel:{key}"),
+        ]])
+        await update.message.reply_text(summary, reply_markup=kb, parse_mode="Markdown")
+
+        # Save partial history so context is preserved after confirmation
+        history.append({"role": "user", "content": text})
+        history.append({"role": "assistant", "content": summary})
+        _HISTORY[user_id] = history[-_HISTORY_MAX:]
+
+        # Send any screenshots taken before the confirmation
+        for i, png in enumerate(result.get("screenshots", [])):
+            await update.message.reply_photo(
+                photo=InputFile(io.BytesIO(png), filename=f"shot_{i}.png"),
+            )
+        return
+
+    # ── Normal answer ─────────────────────────────────────────────────────────
+    answer      = (result.get("answer") or "").strip()
+    screenshots = result.get("screenshots", [])
+
+    if answer:
+        for chunk in _split(answer, 4000):
+            try:
+                await update.message.reply_text(chunk, parse_mode="Markdown")
+            except Exception:
+                await update.message.reply_text(chunk)
+
+    for i, png in enumerate(screenshots):
+        try:
+            await update.message.reply_photo(
+                photo=InputFile(io.BytesIO(png), filename=f"shot_{i}.png"),
+                caption="📸" if i == 0 else "",
+            )
+        except Exception as e:
+            log.warning("screenshot send failed: %s", e)
+
+    for f in result.get("files", []):
+        try:
+            await update.message.reply_document(
+                document=InputFile(io.BytesIO(f["data"]), filename=f["name"]),
+                caption=f["name"],
+            )
+        except Exception as e:
+            log.warning("file send failed: %s", e)
+
+    if not answer and not screenshots and not result.get("files"):
+        await update.message.reply_text("done.")
+
+    # Update conversation history
+    history.append({"role": "user", "content": text})
+    history.append({"role": "assistant", "content": answer or "done."})
+    _HISTORY[user_id] = history[-_HISTORY_MAX:]
+
+    # Background memory learning from the full exchange
+    asyncio.create_task(_learn(text, answer))
 
 
-# ── Main ───────────────────────────────────────────────────────────────────
+async def _learn(user_msg: str, zara_response: str):
+    try:
+        loop = asyncio.get_event_loop()
+        from zara.core.learn import learn_from_exchange
+        await loop.run_in_executor(
+            None, learn_from_exchange, user_msg, zara_response, "telegram"
+        )
+    except Exception:
+        pass
+
+
+def _split(text: str, limit: int) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    chunks = []
+    while text:
+        chunks.append(text[:limit])
+        text = text[limit:]
+    return chunks
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
     if not TELEGRAM_TOKEN:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set in .env")
-
+        raise RuntimeError("TELEGRAM_BOT_TOKEN not set in .env")
     init_vault()
-
     app = Application.builder().token(TELEGRAM_TOKEN).build()
-
     app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("search", cmd_search))
+    app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("memories", cmd_memories))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-
-    log.info("Zara bot starting (polling)…")
+    log.info("Zara agent bot starting…")
     app.run_polling(drop_pending_updates=True)
 
 

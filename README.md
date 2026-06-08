@@ -1,6 +1,11 @@
-# Zara – Personal AI Memory Agent
+# Zara - Personal AI Memory Service
 
-Your private second brain. Zara observes your data, stores raw logs locally, extracts structured memories, builds an Obsidian-style graph, learns your writing style, and retrieves only relevant context before answering.
+Your private memory layer for OpenClaw. Zara stores raw logs locally, extracts
+structured memories, builds an Obsidian-style graph, learns your writing style,
+and retrieves relevant context. OpenClaw owns channels, service integrations,
+tool execution, approvals, and the conversational model.
+
+See [OPENCLAW.md](OPENCLAW.md) for the recommended deployment.
 
 ---
 
@@ -15,7 +20,7 @@ new input
   ↓ update vector index (ChromaDB)
   ↓ update keyword index (SQLite FTS5)
   ↓ graph expansion on retrieval
-  ↓ context packing → LLM answer
+  ↓ context packing → OpenClaw agent
   ↓ (periodic) update profile/style
 ```
 
@@ -38,6 +43,7 @@ zara/
 ├── requirements.txt
 ├── zara/
 │   ├── cli.py              # CLI entry point
+│   ├── mcp_server.py       # OpenClaw MCP memory bridge
 │   ├── config.py           # All config from .env
 │   ├── core/
 │   │   ├── classify.py     # LLM-based importance classifier
@@ -56,11 +62,7 @@ zara/
 │   │   ├── keyword.py      # SQLite FTS5 keyword search
 │   │   ├── hybrid.py       # RRF hybrid ranking
 │   │   └── context.py      # Token-budget context packing
-│   ├── tools/
-│   │   ├── base.py         # Tool base class + registry
-│   │   ├── permissions.py  # Per-tool enable/disable
-│   │   ├── audit.py        # Append-only audit log
-│   │   └── calendar.py     # Google Calendar (read + create)
+│   ├── tools/              # Legacy direct integrations (off by default)
 │   └── llm/
 │       ├── client.py       # OpenAI / Anthropic wrapper
 │       └── prompts.py      # All prompt templates
@@ -93,6 +95,9 @@ pip install -r requirements.txt
 pip install -e .                   # Install zara CLI
 cp .env.example .env
 # Edit .env: add OPENAI_API_KEY, set OWNER_NAME
+
+# Start the MCP server directly (normally OpenClaw starts it)
+python -m zara.mcp_server
 ```
 
 ---
@@ -133,10 +138,8 @@ zara graph
 # Audit log
 zara audit-log
 
-# Tool management
-zara tools list
-zara tools enable calendar_create
-zara tools disable calendar_create
+# OpenClaw integration
+openclaw mcp add zara-memory --command "$PWD/.venv/bin/python" --arg -m --arg zara.mcp_server
 ```
 
 ---

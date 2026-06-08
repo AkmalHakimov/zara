@@ -20,9 +20,9 @@ mistune>=3.0.0
 
 # HTTP (tools)
 httpx>=0.25.0
-google-api-python-client>=2.100.0
-google-auth-httplib2>=0.1.0
-google-auth-oauthlib>=1.1.0
+
+# OpenClaw bridge
+mcp>=1.23.0,<2
 
 # Utilities
 tiktoken>=0.5.0
@@ -39,8 +39,8 @@ aiofiles>=23.0.0
 # Background worker
 apscheduler>=3.10.0
 
-# Telegram bot
-python-telegram-bot[ext]>=21.0
-
 # Graph layout
 networkx>=3.0
+
+# Browser automation (agent tool)
+playwright>=1.44.0

@@ -92,6 +92,7 @@ def ingest_text(
         "importance_score": result.importance_score,
         "memories_extracted": len(result.memories),
         "notes_saved": len(saved_paths),
+        "note_paths": saved_paths,
         "trusted_profile_update": result.trusted_profile_update,
         "style_evidence": result.style_evidence,
         "memory_candidates": candidates,

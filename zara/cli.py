@@ -243,9 +243,7 @@ def tools():
 @tools.command("list")
 def tools_list():
     """List all registered tools and their status."""
-    import zara.tools.calendar  # ensure tools are registered
-    from zara.tools.base import list_tools
-    from zara.tools.permissions import is_enabled
+    from zara.tools.registry import get_all_tools_info
 
     table = Table(title="Zara Tools")
     table.add_column("Name",        style="cyan")
@@ -253,8 +251,8 @@ def tools_list():
     table.add_column("Enabled",     width=8)
     table.add_column("Description")
 
-    for t in list_tools():
-        enabled = "[green]yes[/green]" if is_enabled(t["name"]) else "[red]no[/red]"
+    for t in get_all_tools_info():
+        enabled = "[green]yes[/green]" if t["enabled"] else "[red]no[/red]"
         table.add_row(t["name"], t["access_level"], enabled, t["description"])
 
     console.print(table)

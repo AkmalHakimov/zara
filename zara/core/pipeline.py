@@ -1,15 +1,20 @@
 """
 The main memory decision pipeline.
 
-new input
-  → store raw
-  → classify importance
-  → extract candidate memories
-  → save extracted markdown notes
-  → update vector + FTS indexes
-  → (periodic) update profile/style
+Chat fast path:
+  message → [concurrent: vector search + keyword search] → pack context
+          → load profile (cached) → LLM answer → return
+
+Background (after response sent):
+  message → save raw log → classify (LLM) → extract memories
+          → save notes → index only new notes
+
+No full-vault indexing during chat.
 """
 from __future__ import annotations
+import logging
+import time as _time
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_EXCEPTION
 from pathlib import Path
 from typing import Optional, List
 
@@ -17,15 +22,38 @@ from zara.core.ingest import ingest_text, ingest_file
 from zara.core.profile import append_style_evidence
 from zara.memory.vault import init_vault
 
+log = logging.getLogger(__name__)
+
+
+# ── Simple TTL cache ────────────────────────────────────────────────────────
+
+class _TTLCache:
+    """Thread-safe TTL value cache."""
+    def __init__(self, ttl: float = 300.0):
+        self._v = None
+        self._at = 0.0
+        self._ttl = ttl
+
+    def get(self):
+        if _time.monotonic() - self._at < self._ttl:
+            return self._v
+        return None
+
+    def set(self, v):
+        self._v = v
+        self._at = _time.monotonic()
+
+    def invalidate(self):
+        self._at = 0.0
+
+
+# ── Pipeline ────────────────────────────────────────────────────────────────
 
 class Pipeline:
-    """
-    Central pipeline object. Keeps retrieval layer lazy-loaded so you can
-    run classify/extract without needing embeddings set up.
-    """
-
     def __init__(self) -> None:
         self._retrieval_ready = False
+        self._profile_cache = _TTLCache(ttl=300.0)   # 5 min
+        self._style_cache   = _TTLCache(ttl=300.0)
 
     def _ensure_retrieval(self) -> None:
         if not self._retrieval_ready:
@@ -35,135 +63,27 @@ class Pipeline:
             self._ki = KeywordIndex()
             self._retrieval_ready = True
 
-    # ── Input processing ───────────────────────────────────────────────────
+    # ── Profile / style (cached) ───────────────────────────────────────────
 
-    def process_text(
-        self,
-        text: str,
-        source: str = "chat",
-        owner: Optional[str] = None,
-        index: bool = True,
-    ) -> dict:
-        """
-        Full pipeline for a single text input.
-        Returns summary dict.
-        """
-        init_vault()
-        result = ingest_text(text, source=source, owner=owner)
+    def _get_profile_cached(self) -> str:
+        cached = self._profile_cache.get()
+        if cached is not None:
+            return cached
+        value = self._load_profile()
+        self._profile_cache.set(value)
+        return value
 
-        # Stash style evidence without triggering full update
-        if result.get("style_evidence"):
-            append_style_evidence(result["style_evidence"])
-
-        # Index newly created notes
-        if index and result.get("notes_saved", 0) > 0:
-            self._ensure_retrieval()
-            self._index_recent()
-
-        return result
-
-    def process_file(
-        self,
-        path: Path,
-        owner: Optional[str] = None,
-        index: bool = True,
-    ) -> dict:
-        """Full pipeline for a file."""
-        init_vault()
-        result = ingest_file(path, owner=owner)
-
-        if index and result.get("notes_saved", 0) > 0:
-            self._ensure_retrieval()
-            self._index_recent()
-
-        return result
-
-    # ── Indexing ───────────────────────────────────────────────────────────
-
-    def index_vault(self) -> dict:
-        """Re-index the entire vault. Called by `zara index`."""
-        init_vault()
-        self._ensure_retrieval()
-
-        from zara.memory.vault import iter_notes
-        indexed_v = 0
-        indexed_k = 0
-        for note in iter_notes():
-            self._vs.upsert_note(note)
-            self._ki.upsert_note(note)
-            indexed_v += 1
-            indexed_k += 1
-
-        return {"vector_indexed": indexed_v, "keyword_indexed": indexed_k}
-
-    def _index_recent(self, limit: int = 20) -> None:
-        """Index the most recently modified notes (quick update)."""
-        from zara.memory.vault import list_note_paths, read_note
-        paths = list_note_paths()
-        paths = sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
-        for p in paths:
-            try:
-                note = read_note(p)
-                self._vs.upsert_note(note)
-                self._ki.upsert_note(note)
-            except Exception:
-                pass
-
-    # ── Retrieval + answer ─────────────────────────────────────────────────
-
-    def search(self, query: str, top_k: Optional[int] = None) -> List[dict]:
-        """Hybrid search, returns list of result dicts."""
-        self._ensure_retrieval()
-        from zara.retrieval.hybrid import HybridRetriever
-        retriever = HybridRetriever(self._vs, self._ki)
-        chunks = retriever.retrieve(query, top_k=top_k)
-        return [c.model_dump() for c in chunks]
-
-    def retrieve(self, query: str, top_k: Optional[int] = None) -> List[dict]:
-        """Like search but also applies graph expansion."""
-        self._ensure_retrieval()
-        from zara import config
-        from zara.retrieval.hybrid import HybridRetriever
-        from zara.memory.graph import expand_graph
-        from zara.memory.vault import resolve_wikilink, read_note
-        from pathlib import Path
-
-        retriever = HybridRetriever(self._vs, self._ki)
-        chunks    = retriever.retrieve(query, top_k=top_k)
-
-        # Graph expansion
-        seed_paths = []
-        for c in chunks:
-            p = Path(c.note_path)
-            if p.exists():
-                seed_paths.append(p)
-
-        expanded = expand_graph(
-            seed_paths,
-            depth=config.GRAPH_EXPANSION_DEPTH,
-            max_nodes=config.GRAPH_EXPANSION_MAX,
-        )
-        from zara.memory.models import RetrievedChunk
-        for note in expanded:
-            chunks.append(RetrievedChunk(
-                note_path=note.path,
-                note_title=note.title,
-                content=note.content[:600],
-                score=0.3,
-                source="graph",
-                links=note.links,
-            ))
-
-        return [c.model_dump() for c in chunks]
+    def _get_style_cached(self) -> str:
+        cached = self._style_cache.get()
+        if cached is not None:
+            return cached
+        value = self._load_writing_style()
+        self._style_cache.set(value)
+        return value
 
     def _load_profile(self) -> str:
-        """
-        Load all profile sections into a single compact string.
-        Always injected into the system prompt — never gated on retrieval.
-        """
         from zara import config as cfg
         import frontmatter as fm_lib
-
         sections = ["about-me", "preferences", "current-projects", "goals"]
         parts = []
         for name in sections:
@@ -177,11 +97,9 @@ class Pipeline:
                     parts.append(f"### {name}\n{body}")
             except Exception:
                 pass
-
         return "\n\n".join(parts) if parts else "(profile not seeded yet)"
 
     def _load_writing_style(self) -> str:
-        """Load writing-style profile content, empty string if missing."""
         from zara import config as cfg
         import frontmatter as fm_lib
         try:
@@ -193,67 +111,256 @@ class Pipeline:
             pass
         return ""
 
-    def _build_context(self, query: str, top_k: int = 8, min_score: float = 0.35) -> tuple:
+    # ── Retrieval ──────────────────────────────────────────────────────────
+
+    def _build_context(
+        self,
+        query: str,
+        top_k: int = 5,
+        min_score: float = 0.35,
+        token_budget: Optional[int] = None,
+    ) -> tuple[str, list, dict]:
         """
-        Retrieve relevant chunks for a query.
-        Returns (context_str, sources_list).
-        Only includes chunks with score >= min_score so irrelevant memory is not injected.
+        Retrieve relevant chunks with parallel vector+keyword search.
+        Returns (context_str, sources, timings).
         """
         from zara import config as cfg
-        from zara.retrieval.hybrid import HybridRetriever
+        from zara.retrieval.hybrid import _rrf_merge
         from zara.memory.graph import expand_graph
         from zara.memory.models import RetrievedChunk
         from zara.retrieval.context import pack_context
-        from pathlib import Path
+
+        budget = token_budget or cfg.CHAT_CONTEXT_TOKEN_BUDGET
+        timings: dict = {}
 
         try:
             self._ensure_retrieval()
-        except Exception:
-            return "", []
+        except Exception as e:
+            log.warning("retrieval init failed: %s", e)
+            return "", [], {}
 
         try:
-            retriever = HybridRetriever(self._vs, self._ki)
-            chunks = retriever.retrieve(query, top_k=top_k)
+            # ── Parallel vector + keyword search ──
+            t0 = _time.perf_counter()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                vec_fut = pool.submit(self._vs.query, query, top_k)
+                kw_fut  = pool.submit(self._ki.search, query, top_k)
+                vector_results  = vec_fut.result()
+                keyword_results = kw_fut.result()
+            timings["search_s"] = round(_time.perf_counter() - t0, 3)
 
-            seed_paths = [Path(c.note_path) for c in chunks if Path(c.note_path).exists()]
-            expanded = expand_graph(
-                seed_paths,
-                depth=cfg.GRAPH_EXPANSION_DEPTH,
-                max_nodes=cfg.GRAPH_EXPANSION_MAX,
-            )
-            for note in expanded:
-                chunks.append(RetrievedChunk(
-                    note_path=str(note.path),
-                    note_title=note.title,
-                    content=note.content[:600],
-                    score=0.3,
-                    source="graph",
-                    links=note.links,
-                ))
+            # ── RRF merge ──
+            chunks = _rrf_merge(vector_results, keyword_results)[:top_k]
 
-            # Filter to relevant chunks only
+            # ── Graph expansion (light: depth=1, max=GRAPH_EXPANSION_MAX) ──
+            t_graph = _time.perf_counter()
+            if cfg.GRAPH_EXPANSION_MAX > 0 and chunks:
+                seed_paths = [Path(c.note_path) for c in chunks if Path(c.note_path).exists()]
+                expanded = expand_graph(
+                    seed_paths,
+                    depth=1,
+                    max_nodes=cfg.GRAPH_EXPANSION_MAX,
+                )
+                for note in expanded:
+                    chunks.append(RetrievedChunk(
+                        note_path=str(note.path),
+                        note_title=note.title,
+                        content=note.content[:400],
+                        score=0.3,
+                        source="graph",
+                        links=note.links,
+                    ))
+            timings["graph_s"] = round(_time.perf_counter() - t_graph, 3)
+
+            # ── Filter + pack ──
             relevant = [c for c in chunks if c.score >= min_score]
             if not relevant:
-                return "", []
+                return "", [], timings
 
-            packet = pack_context(relevant, query)
-            ctx_parts = []
-            for c in packet.chunks:
-                ctx_parts.append(f"[{c.note_title}] (score={c.score:.2f})\n{c.content}")
-            context_str = "\n\n---\n\n".join(ctx_parts)
-
-            sources = [
-                {
-                    "title": c.note_title,
-                    "path": c.note_path,
-                    "score": round(c.score, 3),
-                    "source": c.source,
-                }
+            packet = pack_context(relevant, query, token_budget=budget)
+            ctx_parts = [
+                f"[{c.note_title}] (score={c.score:.2f})\n{c.content}"
                 for c in packet.chunks
             ]
-            return context_str, sources
-        except Exception:
-            return "", []
+            context_str = "\n\n---\n\n".join(ctx_parts)
+            sources = [
+                {"title": c.note_title, "path": c.note_path,
+                 "score": round(c.score, 3), "source": c.source}
+                for c in packet.chunks
+            ]
+            return context_str, sources, timings
+
+        except Exception as e:
+            log.warning("_build_context error: %s", e)
+            return "", [], timings
+
+    # ── Fast answer (critical path) ────────────────────────────────────────
+
+    def fast_answer(
+        self,
+        message: str,
+        owner: Optional[str] = None,
+    ) -> dict:
+        """
+        Critical path: tool routing → retrieve context → LLM.
+        No ingestion, no indexing. Returns in ~1–4s.
+        """
+        from zara import config as cfg
+        from zara.llm import client as llm
+        from zara.llm import prompts
+
+        t_total = _time.perf_counter()
+        owner_n = owner or cfg.OWNER_NAME
+
+        # OpenClaw owns channels and service tools. Keep the old router only
+        # for temporary compatibility during migration.
+        tool_result = None
+        if cfg.LEGACY_INTEGRATIONS_ENABLED:
+            try:
+                from zara.tools.router import route
+                tool_result = route(message)
+            except Exception as e:
+                log.debug("tool router error: %s", e)
+
+        if tool_result is not None:
+            # Confirmation required (write action) — return immediately without LLM
+            if tool_result.requires_confirmation:
+                total_s = _time.perf_counter() - t_total
+                log.info("tool routing: confirmation required (%.3fs)", total_s)
+                return {
+                    "answer":               tool_result.confirmation_prompt or "",
+                    "sources":              [],
+                    "requires_confirmation": True,
+                    "action_id":            tool_result.action_id,
+                    "action_summary":       tool_result.action_summary,
+                    "tool_name":            tool_result.tool_name,
+                    "timings":              {"total_s": round(total_s, 3)},
+                }
+
+            # Tool returned a pre-formatted answer — return immediately, skip LLM
+            if tool_result.formatted and tool_result.success:
+                total_s = _time.perf_counter() - t_total
+                log.info("tool routing: formatted answer via %s (%.3fs)", tool_result.tool_name, total_s)
+                return {
+                    "answer":    tool_result.formatted,
+                    "sources":   [],
+                    "tool_name": tool_result.tool_name,
+                    "timings":   {"total_s": round(total_s, 3)},
+                }
+
+            # Tool failed (not connected / error) — return the message directly
+            if not tool_result.success:
+                msg = tool_result.formatted or tool_result.error or "tool error"
+                total_s = _time.perf_counter() - t_total
+                return {
+                    "answer":  msg,
+                    "sources": [],
+                    "timings": {"total_s": round(total_s, 3)},
+                }
+
+        # Tool returned context_for_llm — blend with memory retrieval below
+        tool_context = tool_result.context_for_llm if tool_result else None
+
+        # 1. Retrieve relevant context
+        t0 = _time.perf_counter()
+        context_str, sources, search_timings = self._build_context(message)
+        t_retrieve = _time.perf_counter() - t0
+
+        # Prepend tool context if present
+        if tool_context:
+            context_str = tool_context + ("\n\n---\n\n" + context_str if context_str else "")
+
+        # 2. Load profile + style (from cache — near-zero cost after first call)
+        profile_str = self._get_profile_cached()
+        style_str   = self._get_style_cached()
+
+        # 3. Build prompt + call LLM
+        system = prompts.ZARA_SYSTEM.format(
+            owner=owner_n,
+            profile=profile_str,
+            style=style_str or "(no style profile yet — use your best judgment)",
+            context=context_str or "(nothing relevant in vault — answer from profile + general knowledge)",
+        )
+
+        t_llm = _time.perf_counter()
+        try:
+            answer = llm.chat(system, prompts.ZARA_USER.format(message=message))
+        except Exception as e:
+            err = str(e)
+            if any(k in err.lower() for k in ("api_key", "apikey", "authentication", "unauthorized", "invalid_api_key")):
+                answer = "⚠️ api key not configured. set OPENAI_API_KEY in your .env file."
+            else:
+                answer = f"⚠️ error: {err}"
+        t_llm_s = _time.perf_counter() - t_llm
+
+        total_s = _time.perf_counter() - t_total
+        log.info(
+            "chat timing: retrieve=%.2fs (vec+kw=%.2fs graph=%.2fs) llm=%.2fs total=%.2fs sources=%d",
+            t_retrieve,
+            search_timings.get("search_s", 0),
+            search_timings.get("graph_s", 0),
+            t_llm_s,
+            total_s,
+            len(sources),
+        )
+
+        return {
+            "answer": answer,
+            "sources": sources,
+            "timings": {
+                "retrieve_s": round(t_retrieve, 3),
+                "llm_s": round(t_llm_s, 3),
+                "total_s": round(total_s, 3),
+                **search_timings,
+            },
+        }
+
+    # ── Background learning (deferred, runs after response sent) ──────────
+
+    def background_learn(
+        self,
+        message: str,
+        source: str = "web",
+        memory_status: str = "approved",
+    ) -> None:
+        """
+        Slow path: classify → extract → save notes → index only the new notes.
+        Runs in a background thread after the response is already sent.
+        Never indexes the full vault.
+        """
+        t0 = _time.perf_counter()
+        try:
+            result = ingest_text(message, source=source, memory_status=memory_status)
+
+            if result.get("style_evidence"):
+                append_style_evidence(result["style_evidence"])
+
+            # Index only the newly saved notes (targeted, not full vault)
+            note_paths = result.get("note_paths", [])
+            if note_paths:
+                try:
+                    self._ensure_retrieval()
+                    from zara.memory.vault import read_note
+                    for path_str in note_paths:
+                        try:
+                            note = read_note(Path(path_str))
+                            self._vs.upsert_note(note)
+                            self._ki.upsert_note(note)
+                        except Exception as e:
+                            log.debug("index note failed (%s): %s", path_str, e)
+                except Exception as e:
+                    log.warning("background index failed: %s", e)
+
+            log.info(
+                "background_learn: %.2fs notes_saved=%d memory_candidates=%d",
+                _time.perf_counter() - t0,
+                result.get("notes_saved", 0),
+                len(result.get("memory_candidates", [])),
+            )
+        except Exception as e:
+            log.error("background_learn error: %s", e)
+
+    # ── Legacy chat() (used by CLI / bot — unchanged API) ─────────────────
 
     def chat(
         self,
@@ -264,69 +371,131 @@ class Pipeline:
         owner: Optional[str] = None,
     ) -> dict:
         """
-        Smart chat: ingest → retrieve relevant context → answer naturally.
-        Returns {answer, sources, memory_candidates, memories_extracted}.
-        Never crashes on retrieval/indexing errors.
+        Sync chat for CLI/bot. Runs fast_answer + optional background_learn
+        in the same thread (blocking). For API use fast_answer + BackgroundTasks.
         """
-        from zara import config as cfg
-        from zara.llm import client as llm
-        from zara.llm import prompts
-
         init_vault()
-        owner_n = owner or cfg.OWNER_NAME
+        result = self.fast_answer(message, owner=owner)
 
-        # 1. Ingest into memory (non-blocking – errors don't kill the response)
         ingest_result: dict = {}
         if save_memory:
-            try:
-                ingest_result = ingest_text(
-                    message,
-                    source=source,
-                    memory_status=memory_status,
-                )
-                if ingest_result.get("style_evidence"):
-                    from zara.core.profile import append_style_evidence
-                    append_style_evidence(ingest_result["style_evidence"])
-            except Exception:
-                pass
-
-        # 2. Retrieve relevant context
-        context_str, sources = self._build_context(message)
-
-        # 3. Always load profile + style (never gated on retrieval)
-        profile_str = self._load_profile()
-        style_str = self._load_writing_style()
-
-        # 4. Call LLM
-        system = prompts.ZARA_SYSTEM.format(
-            owner=owner_n,
-            profile=profile_str,
-            style=style_str or "(no style profile yet — use your best judgment)",
-            context=context_str or "(nothing relevant in vault — answer from profile + general knowledge)",
-        )
-        try:
-            answer = llm.chat(system, prompts.ZARA_USER.format(message=message))
-        except Exception as e:
-            err = str(e)
-            if any(k in err.lower() for k in ("api_key", "apikey", "authentication", "unauthorized", "invalid_api_key")):
-                answer = "⚠️ api key not configured. set OPENAI_API_KEY in your .env file."
-            else:
-                answer = f"⚠️ error calling llm: {err}"
+            self.background_learn(message, source=source, memory_status=memory_status)
 
         return {
-            "answer": answer,
-            "sources": sources,
+            "answer": result["answer"],
+            "sources": result["sources"],
             "memory_candidates": ingest_result.get("memory_candidates", []),
             "memories_extracted": ingest_result.get("notes_saved", 0),
         }
 
     def ask(self, question: str, owner: Optional[str] = None) -> str:
         """Retrieve context then ask the LLM. Used by CLI."""
-        result = self.chat(question, source="cli", save_memory=False, owner=owner)
+        init_vault()
+        result = self.fast_answer(question, owner=owner)
         return result["answer"]
 
+    # ── Input processing ───────────────────────────────────────────────────
 
-# ── Module-level singleton ─────────────────────────────────────────────────
+    def process_text(
+        self,
+        text: str,
+        source: str = "chat",
+        owner: Optional[str] = None,
+        index: bool = True,
+    ) -> dict:
+        init_vault()
+        result = ingest_text(text, source=source, owner=owner)
+        if result.get("style_evidence"):
+            append_style_evidence(result["style_evidence"])
+        if index and result.get("notes_saved", 0) > 0:
+            self._ensure_retrieval()
+            self._index_specific(result.get("note_paths", []))
+        return result
+
+    def process_file(
+        self,
+        path: Path,
+        owner: Optional[str] = None,
+        index: bool = True,
+    ) -> dict:
+        init_vault()
+        result = ingest_file(path, owner=owner)
+        if index and result.get("notes_saved", 0) > 0:
+            self._ensure_retrieval()
+            self._index_specific(result.get("note_paths", []))
+        return result
+
+    # ── Indexing ───────────────────────────────────────────────────────────
+
+    def index_vault(self) -> dict:
+        """Re-index the entire vault. Called by `zara index`."""
+        init_vault()
+        self._ensure_retrieval()
+        from zara.memory.vault import iter_notes
+        indexed = 0
+        for note in iter_notes():
+            self._vs.upsert_note(note)
+            self._ki.upsert_note(note)
+            indexed += 1
+        return {"vector_indexed": indexed, "keyword_indexed": indexed}
+
+    def _index_specific(self, paths: List[str]) -> None:
+        """Index only the given note paths."""
+        from zara.memory.vault import read_note
+        for path_str in paths:
+            try:
+                note = read_note(Path(path_str))
+                self._vs.upsert_note(note)
+                self._ki.upsert_note(note)
+            except Exception:
+                pass
+
+    def _index_recent(self, limit: int = 20) -> None:
+        """Index the most recently modified notes. Used by worker."""
+        from zara.memory.vault import list_note_paths, read_note
+        paths = list_note_paths()
+        paths = sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+        for p in paths:
+            try:
+                note = read_note(p)
+                self._vs.upsert_note(note)
+                self._ki.upsert_note(note)
+            except Exception:
+                pass
+
+    # ── Search API ─────────────────────────────────────────────────────────
+
+    def search(self, query: str, top_k: Optional[int] = None) -> List[dict]:
+        self._ensure_retrieval()
+        from zara.retrieval.hybrid import HybridRetriever
+        retriever = HybridRetriever(self._vs, self._ki)
+        chunks = retriever.retrieve(query, top_k=top_k)
+        return [c.model_dump() for c in chunks]
+
+    def retrieve(self, query: str, top_k: Optional[int] = None) -> List[dict]:
+        self._ensure_retrieval()
+        from zara import config
+        from zara.retrieval.hybrid import HybridRetriever
+        from zara.memory.graph import expand_graph
+        from zara.memory.models import RetrievedChunk
+
+        retriever = HybridRetriever(self._vs, self._ki)
+        chunks = retriever.retrieve(query, top_k=top_k)
+        seed_paths = [Path(c.note_path) for c in chunks if Path(c.note_path).exists()]
+        expanded = expand_graph(seed_paths, depth=config.GRAPH_EXPANSION_DEPTH, max_nodes=config.GRAPH_EXPANSION_MAX)
+        for note in expanded:
+            chunks.append(RetrievedChunk(
+                note_path=str(note.path),
+                note_title=note.title,
+                content=note.content[:600],
+                score=0.3,
+                source="graph",
+                links=note.links,
+            ))
+        return [c.model_dump() for c in chunks]
+
+
+# ── Module-level singleton ──────────────────────────────────────────────────
 
 _pipeline: Optional[Pipeline] = None
 

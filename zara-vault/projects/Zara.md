@@ -1,8 +1,15 @@
 ---
+links:
+- Akmal
+- Second Brain
+- Writing Style
+- Google Calendar
+tags:
+- project
+- ai
+- second-brain
 title: Zara
-tags: [project, ai, second-brain]
-links: [Akmal, Second Brain, Writing Style, Google Calendar]
-updated: 2024-01-01T00:00:00
+updated: 2024-01-01 00:00:00
 ---
 
 ## Overview
@@ -39,3 +46,26 @@ Active development. MVP in progress.
 ## Related
 
 [[Second Brain]] [[Akmal]] [[Writing Style]] [[Google Calendar]]
+
+*(updated 2026-06-04)*
+- Can read and send iMessages for Akmal
+
+*(updated 2026-06-04)*
+- Python script located in the `zara` directory on Akmal's Desktop
+
+*(updated 2026-06-04)*
+- provides conversation details to Akmal
+
+*(updated 2026-06-04)*
+- Akmal's personal AI second brain
+- focused on local-first memory
+- has context awareness
+- integrates ChromaDB
+- uses a hybrid RAG system
+
+*(updated 2026-06-04)*
+- Zara is a personal AI second brain.
+- The goal of Zara is to be genuinely helpful and context-aware.
+- Zara uses a local-first memory system.
+- Zara integrates technologies like chromaDB and SQLite FTS5.
+- Zara has a hybrid retrieval-augmented generation (RAG) system.

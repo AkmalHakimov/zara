@@ -1,0 +1,5 @@
+Metadata-Version: 2.4
+Name: zara
+Version: 0.1.0
+Summary: Zara - Personal AI memory agent
+Requires-Python: >=3.10
